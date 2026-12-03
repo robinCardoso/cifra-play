@@ -17,9 +17,20 @@ export const LibraryProvider = ({ children }) => {
   const [isStageMode, setIsStageMode] = useState(false);
   const [isListModalOpen, setIsListModalOpen] = useState(false);
   const [isTeleprompterOpen, setIsTeleprompterOpen] = useState(false);
+  const [teleprompterFromStage, setTeleprompterFromStage] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState({ isOpen: false, title: '', message: '', onConfirm: null });
+
+  const openTeleprompter = ({ fromStage = false } = {}) => {
+    setTeleprompterFromStage(fromStage);
+    setIsTeleprompterOpen(true);
+  };
+
+  const closeTeleprompter = () => {
+    setIsTeleprompterOpen(false);
+    setTeleprompterFromStage(false);
+  };
 
   const requestConfirm = (title, message, onConfirm) => {
     setConfirmDialog({ isOpen: true, title, message, onConfirm });
@@ -170,6 +181,7 @@ export const LibraryProvider = ({ children }) => {
     isStageMode, setIsStageMode,
     isListModalOpen, setIsListModalOpen,
     isTeleprompterOpen, setIsTeleprompterOpen,
+    teleprompterFromStage, openTeleprompter, closeTeleprompter,
     isSettingsModalOpen, setIsSettingsModalOpen,
     isImportModalOpen, setIsImportModalOpen,
     confirmDialog, closeConfirm, requestConfirm,

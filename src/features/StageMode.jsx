@@ -18,6 +18,7 @@ import {
   Check,
   Plus,
   Minus,
+  MonitorPlay,
 } from '@phosphor-icons/react';
 
 function parseLyrics(text) {
@@ -30,67 +31,99 @@ function serializeLyrics(stanzas) {
     return stanzas.map((s) => s.join('\n')).join('\n\n');
 }
 
-function setLineInLyrics(lyrics, stanzaIndex, lineIndex, lineText) {
-    const stanzas = parseLyrics(lyrics);
-    if (!stanzas[stanzaIndex]) return lyrics;
-    stanzas[stanzaIndex] = [...stanzas[stanzaIndex]];
-    stanzas[stanzaIndex][lineIndex] = lineText;
-    return serializeLyrics(stanzas);
+function normalizeSearchText(str) {
+    return String(str || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
 }
 
-function insertLineAfterInLyrics(lyrics, stanzaIndex, lineIndex, text = '') {
-    const stanzas = parseLyrics(lyrics);
-    if (!stanzas[stanzaIndex]) return lyrics;
-    stanzas[stanzaIndex] = [...stanzas[stanzaIndex]];
-    stanzas[stanzaIndex].splice(lineIndex + 1, 0, text);
-    return serializeLyrics(stanzas);
+function findMatchingLyricLine(lyrics, normalizedQuery) {
+    if (!lyrics || !normalizedQuery) return '';
+    const lines = String(lyrics).split('\n');
+    for (const rawLine of lines) {
+        const clean = rawLine.replace(/\[[^\]]+\]/g, '').trim();
+        if (!clean) continue;
+        if (normalizeSearchText(clean).includes(normalizedQuery)) {
+            return clean;
+        }
+    }
+    return '';
 }
 
-function insertStanzaAfterInLyrics(lyrics, stanzaIndex) {
-    const stanzas = parseLyrics(lyrics);
-    stanzas.splice(stanzaIndex + 1, 0, ['']);
-    return serializeLyrics(stanzas);
-}
-
-function mergeStanzaWithPreviousInLyrics(lyrics, stanzaIndex) {
-    if (stanzaIndex <= 0) return lyrics;
-    const stanzas = parseLyrics(lyrics);
-    stanzas[stanzaIndex - 1] = [...stanzas[stanzaIndex - 1], ...stanzas[stanzaIndex]];
-    stanzas.splice(stanzaIndex, 1);
-    return serializeLyrics(stanzas);
-}
-
-function mergeWithPreviousLineInLyrics(lyrics, stanzaIndex, lineIndex) {
-    if (lineIndex <= 0) return mergeStanzaWithPreviousInLyrics(lyrics, stanzaIndex);
-    const stanzas = parseLyrics(lyrics);
-    if (!stanzas[stanzaIndex]) return lyrics;
-    stanzas[stanzaIndex] = [...stanzas[stanzaIndex]];
-    const prev = stanzas[stanzaIndex][lineIndex - 1];
-    const cur = stanzas[stanzaIndex][lineIndex];
-    stanzas[stanzaIndex][lineIndex - 1] = prev + cur;
-    stanzas[stanzaIndex].splice(lineIndex, 1);
-    return serializeLyrics(stanzas);
-}
-
-function isCaretAtStart(el) {
+function getSelectionOffsets(el) {
     const sel = window.getSelection();
-    if (!sel?.rangeCount || !el) return false;
+    if (!sel?.rangeCount || !el) return { start: 0, end: 0, collapsed: true };
     const range = sel.getRangeAt(0);
-    if (!el.contains(range.startContainer)) return false;
-    const probe = document.createRange();
-    probe.selectNodeContents(el);
-    probe.setEnd(range.startContainer, range.startOffset);
-    return probe.toString().length === 0;
+    if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) {
+        return { start: 0, end: 0, collapsed: true };
+    }
+    const startProbe = document.createRange();
+    startProbe.selectNodeContents(el);
+    startProbe.setEnd(range.startContainer, range.startOffset);
+    const endProbe = document.createRange();
+    endProbe.selectNodeContents(el);
+    endProbe.setEnd(range.endContainer, range.endOffset);
+    return {
+        start: startProbe.toString().length,
+        end: endProbe.toString().length,
+        collapsed: range.collapsed,
+    };
 }
 
-function EditableLyricLine({ stanzaIndex, lineIndex, line, onCommit, onRequestNewLine, onRequestNewStanza, onMergeWithPrevious }) {
+function setCaretOffset(el, offset) {
+    if (!el) return;
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+
+    if (offset === 'end') {
+        range.selectNodeContents(el);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return;
+    }
+
+    let remaining = Math.max(0, Number(offset) || 0);
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+        const len = node.textContent?.length ?? 0;
+        if (remaining <= len) {
+            range.setStart(node, remaining);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            return;
+        }
+        remaining -= len;
+        node = walker.nextNode();
+    }
+
+    range.selectNodeContents(el);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+}
+
+function EditableLyricLine({
+    stanzaIndex,
+    lineIndex,
+    line,
+    onCommit,
+    onRequestNewLine,
+    onRequestNewStanza,
+    onMergeWithPrevious,
+    onNavigateLine,
+}) {
     const ref = useRef(null);
 
     useEffect(() => {
         const el = ref.current;
         if (!el || document.activeElement === el) return;
-        const next = line === '' ? '' : line;
-        if (el.innerText !== next) el.innerText = next;
+        const next = line ?? '';
+        if (el.textContent !== next) el.textContent = next;
     }, [line, stanzaIndex, lineIndex]);
 
     return (
@@ -102,25 +135,56 @@ function EditableLyricLine({ stanzaIndex, lineIndex, line, onCommit, onRequestNe
             data-line={lineIndex}
             className="lyric-line outline-none rounded-sm focus:ring-1 focus:ring-amber-500/40 caret-amber-400 selection:bg-amber-500/30"
             onInput={(e) => {
-                const text = e.currentTarget.innerText.replace(/\r\n/g, '\n').replace(/\n/g, '');
+                const text = (e.currentTarget.textContent ?? '').replace(/\r?\n/g, '');
                 onCommit(stanzaIndex, lineIndex, text);
             }}
+            onPaste={(e) => {
+                e.preventDefault();
+                const pasted = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r?\n/g, ' ');
+                const el = e.currentTarget;
+                const { start, end } = getSelectionOffsets(el);
+                const cur = el.textContent ?? '';
+                const next = cur.slice(0, start) + pasted + cur.slice(end);
+                el.textContent = next;
+                setCaretOffset(el, start + pasted.length);
+                onCommit(stanzaIndex, lineIndex, next);
+            }}
             onKeyDown={(e) => {
+                const el = e.currentTarget;
+                const { start, end, collapsed } = getSelectionOffsets(el);
+                const cur = el.textContent ?? '';
+
                 if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
-                    onRequestNewStanza(stanzaIndex);
+                    const before = cur.slice(0, start);
+                    const after = cur.slice(end);
+                    if (before !== cur) el.textContent = before;
+                    onRequestNewStanza(stanzaIndex, lineIndex, before, after);
                     return;
                 }
                 if (e.key === 'Enter') {
                     e.preventDefault();
-                    onRequestNewLine(stanzaIndex, lineIndex);
+                    const before = cur.slice(0, start);
+                    const after = cur.slice(end);
+                    if (before !== cur) el.textContent = before;
+                    onRequestNewLine(stanzaIndex, lineIndex, before, after);
                     return;
                 }
-                if (e.key === 'Backspace' && isCaretAtStart(e.currentTarget)) {
+                if (e.key === 'Backspace' && collapsed && start === 0) {
                     if (lineIndex > 0 || stanzaIndex > 0) {
                         e.preventDefault();
-                        onMergeWithPrevious(stanzaIndex, lineIndex);
+                        onMergeWithPrevious(stanzaIndex, lineIndex, cur);
                     }
+                    return;
+                }
+                if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    onNavigateLine(stanzaIndex, lineIndex, -1, start);
+                    return;
+                }
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    onNavigateLine(stanzaIndex, lineIndex, 1, start);
                 }
             }}
         />
@@ -139,11 +203,14 @@ const StageMode = ({ onClose }) => {
         fontSize, setFontSize,
         columnCount, setColumnCount,
         activeSongId,
-        updateSong
+        updateSong,
+        isTeleprompterOpen,
+        openTeleprompter,
     } = useLibrary();
 
     const [isEditing, setIsEditing] = useState(false);
-    const [editLyrics, setEditLyrics] = useState('');
+    const [editStanzas, setEditStanzas] = useState(() => [['']]);
+    const editStanzasRef = useRef([['']]);
     const [currentIndex, setCurrentIndex] = useState(() => {
         if (activeSongId && activeRepertoire) {
             const index = activeRepertoire.songIds.indexOf(activeSongId);
@@ -166,7 +233,13 @@ const StageMode = ({ onClose }) => {
     // Estados da Busca (On-the-fly)
     const [isSearchOpen, setIsSearchOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
-    const [offScriptSong, setOffScriptSong] = useState(null);
+    const [searchSelectedIndex, setSearchSelectedIndex] = useState(0);
+    const [offScriptSong, setOffScriptSong] = useState(() => {
+        if (activeSongId && activeRepertoire && !activeRepertoire.songIds.includes(activeSongId)) {
+            return songLibrary.find(s => s.id === activeSongId) || null;
+        }
+        return null;
+    });
     const searchInputRef = useRef(null);
     const saveLyricsTimeoutRef = useRef(null);
     const pendingLyricsRef = useRef('');
@@ -243,7 +316,7 @@ const StageMode = ({ onClose }) => {
     // Mobile: telas estreitas não exibem 2 colunas (a preferência 2 col. vale no desktop/ensaio).
     const effectiveCols = isMobile ? 1 : activeCols;
 
-    const displayLyrics = isEditing ? editLyrics : (currentSong?.lyrics ?? '');
+    const displayLyrics = isEditing ? serializeLyrics(editStanzas) : (currentSong?.lyrics ?? '');
 
     const saveLyricsDebounced = (songId, lyrics) => {
         pendingLyricsRef.current = lyrics;
@@ -267,132 +340,227 @@ const StageMode = ({ onClose }) => {
         }
     };
 
-    const focusLyricLine = (stanzaIndex, lineIndex) => {
+    const focusLyricLine = (stanzaIndex, lineIndex, offset = 'end') => {
         requestAnimationFrame(() => {
             const el = lyricsViewRef.current?.querySelector(
                 `[data-stanza="${stanzaIndex}"][data-line="${lineIndex}"]`
             );
             if (el) {
                 el.focus();
-                const range = document.createRange();
-                range.selectNodeContents(el);
-                range.collapse(false);
-                const sel = window.getSelection();
-                sel?.removeAllRanges();
-                sel?.addRange(range);
+                setCaretOffset(el, offset);
             }
         });
     };
 
-    const pushEditLyrics = (getNext) => {
-        setEditLyrics((prev) => {
-            const next = typeof getNext === 'function' ? getNext(prev) : getNext;
-            pendingLyricsRef.current = next;
-            if (currentSong?.id) saveLyricsDebounced(currentSong.id, next);
-            setEditLayoutTick((t) => t + 1);
-            return next;
-        });
+    const commitEditStanzas = (nextStanzas) => {
+        editStanzasRef.current = nextStanzas;
+        setEditStanzas(nextStanzas);
+        setEditLayoutTick((t) => t + 1);
+        const serialized = serializeLyrics(nextStanzas);
+        pendingLyricsRef.current = serialized;
+        if (currentSong?.id) saveLyricsDebounced(currentSong.id, serialized);
     };
 
     const handleLineCommit = (stanzaIndex, lineIndex, text) => {
-        pushEditLyrics((prev) => setLineInLyrics(prev, stanzaIndex, lineIndex, text));
+        const current = editStanzasRef.current;
+        if (!current[stanzaIndex]) return;
+        const next = current.map((s, sIdx) =>
+            sIdx === stanzaIndex ? s.map((l, lIdx) => (lIdx === lineIndex ? text : l)) : s
+        );
+        commitEditStanzas(next);
     };
 
-    const handleRequestNewLine = (stanzaIndex, lineIndex) => {
-        pushEditLyrics((prev) => insertLineAfterInLyrics(prev, stanzaIndex, lineIndex, ''));
-        focusLyricLine(stanzaIndex, lineIndex + 1);
-    };
-
-    const handleRequestNewStanza = (stanzaIndex) => {
-        pushEditLyrics((prev) => insertStanzaAfterInLyrics(prev, stanzaIndex));
-        focusLyricLine(stanzaIndex + 1, 0);
-    };
-
-    const handleMergeWithPrevious = (stanzaIndex, lineIndex) => {
-        let focusStanza = stanzaIndex;
-        let focusLine = lineIndex;
-        pushEditLyrics((prev) => {
-            const stanzasBefore = parseLyrics(prev);
-            if (lineIndex > 0) {
-                focusLine = lineIndex - 1;
-                return mergeWithPreviousLineInLyrics(prev, stanzaIndex, lineIndex);
-            }
-            focusStanza = stanzaIndex - 1;
-            focusLine = Math.max(0, (stanzasBefore[stanzaIndex - 1]?.length ?? 1) - 1);
-            return mergeStanzaWithPreviousInLyrics(prev, stanzaIndex);
+    const handleRequestNewLine = (stanzaIndex, lineIndex, beforeText, afterText) => {
+        const current = editStanzasRef.current;
+        if (!current[stanzaIndex]) return;
+        const next = current.map((s, sIdx) => {
+            if (sIdx !== stanzaIndex) return s;
+            const copy = [...s];
+            copy[lineIndex] = beforeText;
+            copy.splice(lineIndex + 1, 0, afterText);
+            return copy;
         });
-        focusLyricLine(focusStanza, focusLine);
+        commitEditStanzas(next);
+        focusLyricLine(stanzaIndex, lineIndex + 1, 0);
+    };
+
+    const handleRequestNewStanza = (stanzaIndex, lineIndex, beforeText, afterText) => {
+        const current = editStanzasRef.current;
+        if (!current[stanzaIndex]) return;
+        const curStanza = current[stanzaIndex];
+        const head = [...curStanza.slice(0, lineIndex), beforeText];
+        const tailLines = curStanza.slice(lineIndex + 1);
+        const newStanza = afterText !== '' || tailLines.length === 0 ? [afterText, ...tailLines] : tailLines;
+        const next = [
+            ...current.slice(0, stanzaIndex),
+            head,
+            newStanza,
+            ...current.slice(stanzaIndex + 1),
+        ];
+        commitEditStanzas(next);
+        focusLyricLine(stanzaIndex + 1, 0, 0);
+    };
+
+    const handleMergeWithPrevious = (stanzaIndex, lineIndex, currentLineText) => {
+        const current = editStanzasRef.current;
+        if (lineIndex > 0) {
+            const prevText = current[stanzaIndex]?.[lineIndex - 1] ?? '';
+            const next = current.map((s, sIdx) => {
+                if (sIdx !== stanzaIndex) return s;
+                const copy = [...s];
+                copy[lineIndex - 1] = prevText + currentLineText;
+                copy.splice(lineIndex, 1);
+                return copy;
+            });
+            commitEditStanzas(next);
+            focusLyricLine(stanzaIndex, lineIndex - 1, prevText.length);
+            return;
+        }
+
+        if (stanzaIndex <= 0) return;
+        const prevStanza = current[stanzaIndex - 1] ?? [''];
+        const curStanza = current[stanzaIndex] ?? [''];
+
+        if (curStanza.length === 1 && currentLineText === '') {
+            const next = [...current.slice(0, stanzaIndex), ...current.slice(stanzaIndex + 1)];
+            commitEditStanzas(next);
+            focusLyricLine(stanzaIndex - 1, Math.max(0, prevStanza.length - 1), 'end');
+            return;
+        }
+
+        if (prevStanza.length === 1 && prevStanza[0] === '') {
+            const next = [...current.slice(0, stanzaIndex - 1), ...current.slice(stanzaIndex)];
+            commitEditStanzas(next);
+            focusLyricLine(stanzaIndex - 1, 0, 0);
+            return;
+        }
+
+        const targetLineIndex = prevStanza.length;
+        const mergedStanza = [...prevStanza, currentLineText, ...curStanza.slice(1)];
+        const next = [
+            ...current.slice(0, stanzaIndex - 1),
+            mergedStanza,
+            ...current.slice(stanzaIndex + 1),
+        ];
+        commitEditStanzas(next);
+        focusLyricLine(stanzaIndex - 1, targetLineIndex, 0);
+    };
+
+    const handleNavigateLine = (stanzaIndex, lineIndex, direction, caretOffset) => {
+        const current = editStanzasRef.current;
+        let targetStanza = stanzaIndex;
+        let targetLine = lineIndex + direction;
+
+        if (targetLine < 0) {
+            if (stanzaIndex <= 0) return;
+            targetStanza = stanzaIndex - 1;
+            targetLine = Math.max(0, (current[targetStanza]?.length ?? 1) - 1);
+        } else if (targetLine >= (current[stanzaIndex]?.length ?? 0)) {
+            if (stanzaIndex >= current.length - 1) return;
+            targetStanza = stanzaIndex + 1;
+            targetLine = 0;
+        }
+
+        const targetText = current[targetStanza]?.[targetLine] ?? '';
+        focusLyricLine(targetStanza, targetLine, Math.min(caretOffset, targetText.length));
     };
 
     const enterEditMode = () => {
         const lyrics = currentSong?.lyrics || '';
-        setEditLyrics(lyrics);
+        const parsed = parseLyrics(lyrics);
+        editStanzasRef.current = parsed;
+        setEditStanzas(parsed);
         pendingLyricsRef.current = lyrics;
         setIsEditing(true);
     };
 
     const exitEditMode = () => {
+        const cleaned = [...editStanzasRef.current];
+        while (cleaned.length > 1 && cleaned[cleaned.length - 1].every((l) => l === '')) {
+            cleaned.pop();
+        }
+        const finalLyrics = serializeLyrics(cleaned);
+        pendingLyricsRef.current = finalLyrics;
         flushPendingLyrics(currentSong?.id);
         setIsEditing(false);
     };
 
+    const handleOpenTeleprompter = () => {
+        if (!activeRepertoire) return;
+        if (isEditing) exitEditMode();
+        openTeleprompter({ fromStage: true });
+    };
+
+    useEffect(() => {
+        if (!activeSongId || !activeRepertoire) return;
+        const idx = activeRepertoire.songIds.indexOf(activeSongId);
+        if (idx !== -1 && idx !== currentIndex) {
+            setCurrentIndex(idx);
+            setOffScriptSong(null);
+            setCurrentPage(0);
+        }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeSongId, activeRepertoire?.id]);
+
     useEffect(() => {
         if (!isEditing) return;
         const lyrics = currentSong?.lyrics || '';
-        setEditLyrics(lyrics);
+        const parsed = parseLyrics(lyrics);
+        editStanzasRef.current = parsed;
+        setEditStanzas(parsed);
         pendingLyricsRef.current = lyrics;
     }, [isEditing, resolvedSongId]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Mesma árvore DOM no palco e na edição (estrofes, linhas, estrofes juntas)
     const formatLyrics = (text, editable = false) => {
         if (!text && !editable) return null;
-        const stanzas = text ? text.split(/\n\s*\n/) : [''];
+        const stanzas = editable
+            ? editStanzas
+            : (text ? text.split(/\n\s*\n/).map((s) => s.split('\n')) : [['']]);
 
         const stanzaFlowClass =
             keepStanzaTogether && effectiveCols === 1 ? 'keep-stanza-together' : '';
 
-        return stanzas.map((stanza, stanzaIndex) => {
-            const lines = stanza.split('\n');
-            return (
-                <div
-                    key={stanzaIndex}
-                    className={`lyric-stanza ${stanzaFlowClass}`}
-                >
-                    {lines.map((line, lineIndex) => {
-                        if (editable) {
-                            return (
-                                <EditableLyricLine
-                                    key={`${stanzaIndex}-${lineIndex}`}
-                                    stanzaIndex={stanzaIndex}
-                                    lineIndex={lineIndex}
-                                    line={line}
-                                    onCommit={handleLineCommit}
-                                    onRequestNewLine={handleRequestNewLine}
-                                    onRequestNewStanza={handleRequestNewStanza}
-                                    onMergeWithPrevious={handleMergeWithPrevious}
-                                />
-                            );
-                        }
-                        const parts = line.split(/(\[[^\]]+\])/g);
+        return stanzas.map((lines, stanzaIndex) => (
+            <div
+                key={stanzaIndex}
+                className={`lyric-stanza ${stanzaFlowClass}`}
+            >
+                {lines.map((line, lineIndex) => {
+                    if (editable) {
                         return (
-                            <div key={`${stanzaIndex}-${lineIndex}`} className="lyric-line">
-                                {parts.length === 1 && parts[0] === '' ? (
-                                    <>&nbsp;</>
-                                ) : (
-                                    parts.map((part, partIndex) =>
-                                        /^\[[^\]]+\]$/.test(part) ? (
-                                            <span key={`${stanzaIndex}-${lineIndex}-${partIndex}`} className="chord">{part}</span>
-                                        ) : (
-                                            <React.Fragment key={`${stanzaIndex}-${lineIndex}-${partIndex}`}>{part}</React.Fragment>
-                                        )
-                                    )
-                                )}
-                            </div>
+                            <EditableLyricLine
+                                key={`${stanzaIndex}-${lineIndex}`}
+                                stanzaIndex={stanzaIndex}
+                                lineIndex={lineIndex}
+                                line={line}
+                                onCommit={handleLineCommit}
+                                onRequestNewLine={handleRequestNewLine}
+                                onRequestNewStanza={handleRequestNewStanza}
+                                onMergeWithPrevious={handleMergeWithPrevious}
+                                onNavigateLine={handleNavigateLine}
+                            />
                         );
-                    })}
-                </div>
-            );
-        });
+                    }
+                    const parts = line.split(/(\[[^\]]+\])/g);
+                    return (
+                        <div key={`${stanzaIndex}-${lineIndex}`} className="lyric-line">
+                            {parts.length === 1 && parts[0] === '' ? (
+                                <>&nbsp;</>
+                            ) : (
+                                parts.map((part, partIndex) =>
+                                    /^\[[^\]]+\]$/.test(part) ? (
+                                        <span key={`${stanzaIndex}-${lineIndex}-${partIndex}`} className="chord">{part}</span>
+                                    ) : (
+                                        <React.Fragment key={`${stanzaIndex}-${lineIndex}-${partIndex}`}>{part}</React.Fragment>
+                                    )
+                                )
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        ));
     };
 
     // Calcular páginas sempre que a música, fonte, colunas ou LETRA mudar
@@ -478,9 +646,14 @@ const StageMode = ({ onClose }) => {
     // Navegação por teclado
     useEffect(() => {
         const handleKeys = (e) => {
+            if (isTeleprompterOpen) return;
+
             // Se a busca estiver aberta, ignore setas (deixe o usuário digitar)
             if (isSearchOpen) {
-                if (e.key === 'Escape') setIsSearchOpen(false);
+                if (e.key === 'Escape' || e.key === 'F2') {
+                    e.preventDefault();
+                    setIsSearchOpen(false);
+                }
                 return;
             }
 
@@ -495,7 +668,7 @@ const StageMode = ({ onClose }) => {
                 return;
             }
 
-            if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
+            if (e.key === 'F2' || ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F'))) {
                 e.preventDefault();
                 setIsSearchOpen(true);
             } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'd' || e.key === 'D')) {
@@ -511,7 +684,7 @@ const StageMode = ({ onClose }) => {
         };
         window.addEventListener('keydown', handleKeys);
         return () => window.removeEventListener('keydown', handleKeys);
-    }, [currentPage, totalPages, currentIndex, offScriptSong, isSearchOpen, isEditing, currentSong?.id]);
+    }, [currentPage, totalPages, currentIndex, offScriptSong, isSearchOpen, isEditing, currentSong?.id, isTeleprompterOpen]);
 
     useEffect(() => {
         return () => {
@@ -528,19 +701,154 @@ const StageMode = ({ onClose }) => {
     // Foco automático na busca quando abrir
     useEffect(() => {
         if (isSearchOpen && searchInputRef.current) {
-            setTimeout(() => searchInputRef.current.focus(), 50);
+            setSearchSelectedIndex(0);
+            setTimeout(() => searchInputRef.current?.focus(), 50);
         } else {
             setSearchQuery('');
+            setSearchSelectedIndex(0);
         }
     }, [isSearchOpen]);
 
     if (!currentSong) return null;
 
-    // Filtro de Busca
-    const filteredSearch = songLibrary.filter(s => 
-        s.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
-        (s.artist && s.artist.toLowerCase().includes(searchQuery.toLowerCase()))
-    ).slice(0, 8); // Limite de visualização rápida
+    // Filtro de Busca (título, artista, estilo e trecho da letra)
+    const normalizedSearchQuery = normalizeSearchText(searchQuery.trim());
+    const filteredSearch = normalizedSearchQuery
+        ? songLibrary
+              .map((s) => {
+                  const titleMatch = normalizeSearchText(s.title).includes(normalizedSearchQuery);
+                  const artistMatch = normalizeSearchText(s.artist).includes(normalizedSearchQuery);
+                  const styleMatch = normalizeSearchText(s.style).includes(normalizedSearchQuery);
+                  const matchedLine =
+                      !titleMatch && !artistMatch && !styleMatch
+                          ? findMatchingLyricLine(s.lyrics, normalizedSearchQuery)
+                          : '';
+                  const lyricsMatch = Boolean(matchedLine);
+                  if (!titleMatch && !artistMatch && !styleMatch && !lyricsMatch) return null;
+                  const rank = titleMatch ? 0 : artistMatch || styleMatch ? 1 : 2;
+                  return { song: s, rank, matchedLine };
+              })
+              .filter(Boolean)
+              .sort((a, b) => a.rank - b.rank)
+              .slice(0, 10)
+        : [];
+
+    const selectSearchResult = (song) => {
+        if (!song) return;
+        setOffScriptSong(song);
+        setIsSearchOpen(false);
+        setCurrentPage(0);
+    };
+
+    const renderSearchModal = () => {
+        if (!isSearchOpen) return null;
+        return (
+            <>
+                <div
+                    className="fixed inset-0 z-[540] bg-black/55 backdrop-blur-[2px]"
+                    onClick={() => setIsSearchOpen(false)}
+                />
+                <div className="fixed top-[76px] right-3 left-3 sm:left-auto sm:right-6 sm:w-full sm:max-w-md bg-slate-900 rounded-2xl border border-white/15 shadow-2xl p-4 z-[550] animate-in slide-in-from-top-3 duration-200">
+                    <div className="flex bg-slate-950/80 rounded-xl items-center px-3.5 border border-white/10 focus-within:border-indigo-500/70 transition-colors">
+                        <MagnifyingGlass size={18} className="text-slate-400 flex-shrink-0" />
+                        <input
+                            ref={searchInputRef}
+                            type="text"
+                            name="stage-search"
+                            autoComplete="off"
+                            placeholder="Buscar título, artista ou trecho da letra..."
+                            value={searchQuery}
+                            onChange={(e) => {
+                                setSearchQuery(e.target.value);
+                                setSearchSelectedIndex(0);
+                            }}
+                            onKeyDown={(e) => {
+                                if (e.key === 'ArrowDown') {
+                                    e.preventDefault();
+                                    setSearchSelectedIndex((i) =>
+                                        filteredSearch.length ? Math.min(i + 1, filteredSearch.length - 1) : 0
+                                    );
+                                } else if (e.key === 'ArrowUp') {
+                                    e.preventDefault();
+                                    setSearchSelectedIndex((i) => Math.max(0, i - 1));
+                                } else if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const chosen = filteredSearch[searchSelectedIndex] ?? filteredSearch[0];
+                                    if (chosen) selectSearchResult(chosen.song);
+                                }
+                            }}
+                            className="bg-transparent border-none text-white outline-none w-full py-3 px-3 placeholder-slate-500 text-sm font-semibold"
+                        />
+                        {searchQuery && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearchQuery('');
+                                    setSearchSelectedIndex(0);
+                                    searchInputRef.current?.focus();
+                                }}
+                                className="text-slate-500 hover:text-white p-1"
+                                title="Limpar busca"
+                            >
+                                <X size={14} weight="bold" />
+                            </button>
+                        )}
+                    </div>
+
+                    {normalizedSearchQuery.length > 0 && (
+                        <ul className="max-h-72 overflow-y-auto space-y-1 pr-1 mt-3 custom-scrollbar">
+                            {filteredSearch.map(({ song: s, matchedLine }, idx) => (
+                                <li key={s.id}>
+                                    <button
+                                        type="button"
+                                        onClick={() => selectSearchResult(s)}
+                                        onMouseEnter={() => setSearchSelectedIndex(idx)}
+                                        className={`w-full text-left p-3 rounded-xl transition-all outline-none flex justify-between items-center gap-3 group ${
+                                            idx === searchSelectedIndex ? 'bg-white/10 ring-1 ring-indigo-500/40' : 'hover:bg-white/10'
+                                        }`}
+                                    >
+                                        <div className="min-w-0 flex-1">
+                                            <div className="text-sm font-bold text-white group-hover:text-amber-400 transition-colors truncate">
+                                                {s.title}
+                                            </div>
+                                            <div className="text-xs text-slate-400 truncate">
+                                                {s.artist || 'Desconhecido'}
+                                                {s.style ? ` · ${s.style}` : ''}
+                                            </div>
+                                            {matchedLine && (
+                                                <div className="text-[11px] text-indigo-300/90 italic truncate mt-0.5">
+                                                    “{matchedLine}”
+                                                </div>
+                                            )}
+                                        </div>
+                                        {s.key && (
+                                            <div className="text-[11px] text-amber-400 font-bold px-2 py-1 bg-amber-500/15 rounded-md flex-shrink-0">
+                                                {s.key}
+                                            </div>
+                                        )}
+                                    </button>
+                                </li>
+                            ))}
+                            {filteredSearch.length === 0 && (
+                                <li className="text-center p-4 text-xs font-bold text-slate-400 uppercase tracking-widest">
+                                    Nenhuma música encontrada
+                                </li>
+                            )}
+                        </ul>
+                    )}
+
+                    <div className="mt-3 pt-2.5 border-t border-white/10 flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
+                            Busca por título, artista ou letra
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider bg-white/5 px-2 py-0.5 rounded">
+                            F2 / ESC
+                        </span>
+                    </div>
+                </div>
+            </>
+        );
+    };
 
     // ── Touch handlers para swipe mobile ──
     // touch-action: pan-y no container → browser não captura horizontal → eventos canceláveis
@@ -636,22 +944,22 @@ const StageMode = ({ onClose }) => {
                         )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <div className="flex items-center gap-1 flex-shrink-0">
                         {/* Botão de Busca */}
                         <button
                             onClick={() => setIsSearchOpen(v => !v)}
-                            className={`p-2 rounded-xl transition-all ${
+                            className={`p-1.5 rounded-lg transition-all ${
                                 isSearchOpen ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-300'
                             }`}
                             title="Buscar Música"
                         >
-                            <MagnifyingGlass size={18} weight="bold" />
+                            <MagnifyingGlass size={16} weight="bold" />
                         </button>
 
                         {/* Botão de Editar Música */}
                         <button
                             onClick={() => (isEditing ? exitEditMode() : enterEditMode())}
-                            className={`px-2.5 py-1.5 rounded-xl transition-all text-xs font-black uppercase tracking-wider flex items-center gap-1 active:scale-95 ${
+                            className={`px-2 py-1 rounded-lg transition-all text-[11px] font-black uppercase tracking-wider flex items-center gap-1 active:scale-95 ${
                                 isEditing
                                     ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-400/50'
                                     : 'bg-white/10 text-slate-200'
@@ -660,12 +968,12 @@ const StageMode = ({ onClose }) => {
                         >
                             {isEditing ? (
                                 <>
-                                    <Check size={14} weight="bold" />
+                                    <Check size={13} weight="bold" />
                                     <span>Salvar</span>
                                 </>
                             ) : (
                                 <>
-                                    <PencilSimple size={14} weight="bold" className="text-amber-400" />
+                                    <PencilSimple size={13} weight="bold" className="text-amber-400" />
                                     <span>Editar</span>
                                 </>
                             )}
@@ -674,21 +982,21 @@ const StageMode = ({ onClose }) => {
                         {/* Controles de Palco */}
                         <button
                             onClick={() => setMobileControlsOpen(v => !v)}
-                            className={`p-2 rounded-xl transition-all ${
+                            className={`p-1.5 rounded-lg transition-all ${
                                 mobileControlsOpen ? 'bg-indigo-600 text-white' : 'bg-white/10 text-slate-400'
                             }`}
                             title="Ajustes de Palco"
                         >
-                            <SlidersHorizontal size={18} weight="bold" />
+                            <SlidersHorizontal size={16} weight="bold" />
                         </button>
 
                         {/* Fechar */}
                         <button
                             onClick={onClose}
-                            className="p-2 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white rounded-xl border border-red-500/20 active:scale-95 transition-all"
+                            className="p-1.5 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white rounded-lg border border-red-500/20 active:scale-95 transition-all"
                             title="Sair do Palco"
                         >
-                            <X size={18} weight="bold" />
+                            <X size={16} weight="bold" />
                         </button>
                     </div>
                 </header>
@@ -705,15 +1013,15 @@ const StageMode = ({ onClose }) => {
 
                 {/* ── Painel de controles mobile ── */}
                 {mobileControlsOpen && (
-                    <div className="flex-shrink-0 bg-slate-900 border-b border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 animate-in slide-in-from-top-2">
+                    <div className="flex-shrink-0 bg-slate-900 border-b border-white/10 px-3 py-2 flex flex-wrap items-center justify-between gap-1.5 animate-in slide-in-from-top-2">
                         {/* Fonte */}
-                        <div className="flex items-center gap-1 bg-white/5 rounded-xl p-1 border border-white/10">
-                            <button onClick={() => setFontSize(p => Math.max(0.8, p - 0.2))} className="p-1.5 hover:bg-white/10 rounded-lg text-slate-300">
-                                <Minus size={14} weight="bold" />
+                        <div className="flex items-center gap-0.5 bg-white/5 rounded-lg p-0.5 border border-white/10">
+                            <button onClick={() => setFontSize(p => Math.max(0.8, p - 0.2))} className="p-1 hover:bg-white/10 rounded text-slate-300">
+                                <Minus size={13} weight="bold" />
                             </button>
-                            <span className="text-xs font-bold px-1 text-slate-300 min-w-[28px] text-center">{fontSize.toFixed(1)}x</span>
-                            <button onClick={() => setFontSize(p => Math.min(4, p + 0.2))} className="p-1.5 hover:bg-white/10 rounded-lg text-slate-300">
-                                <Plus size={14} weight="bold" />
+                            <span className="text-[11px] font-bold px-1 text-slate-300 min-w-[26px] text-center">{fontSize.toFixed(1)}x</span>
+                            <button onClick={() => setFontSize(p => Math.min(4, p + 0.2))} className="p-1 hover:bg-white/10 rounded text-slate-300">
+                                <Plus size={13} weight="bold" />
                             </button>
                         </div>
 
@@ -721,7 +1029,7 @@ const StageMode = ({ onClose }) => {
                         <button
                             type="button"
                             onClick={() => setKeepStanzaTogether((v) => !v)}
-                            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all ${
+                            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
                                 keepStanzaTogether
                                     ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
                                     : 'bg-white/5 text-slate-400 border-white/10'
@@ -731,12 +1039,24 @@ const StageMode = ({ onClose }) => {
                             <span>Estrofes</span>
                         </button>
 
+                        {/* Teleprompter */}
+                        <button
+                            type="button"
+                            onClick={handleOpenTeleprompter}
+                            disabled={!activeRepertoire}
+                            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 disabled:opacity-40 disabled:pointer-events-none"
+                            title={activeRepertoire ? 'Abrir Teleprompter do repertório' : 'Selecione um repertório para usar o Teleprompter'}
+                        >
+                            <MonitorPlay size={14} weight="bold" />
+                            <span>Teleprompter</span>
+                        </button>
+
                         {/* Tela cheia */}
                         <button
                             onClick={toggleFullscreen}
-                            className="flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-white/10 text-slate-300 hover:text-white"
+                            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white/10 text-slate-300 hover:text-white"
                         >
-                            <ArrowsOut size={15} />
+                            <ArrowsOut size={14} />
                             <span>Tela Cheia</span>
                         </button>
                     </div>
@@ -762,29 +1082,32 @@ const StageMode = ({ onClose }) => {
                 </main>
 
 
+                {/* Modal de Busca Rápida (Off-Script) */}
+                {renderSearchModal()}
+
                 {/* ── Footer Mobile: navegação e indicador ── */}
-                <footer className="flex-shrink-0 bg-slate-900/80 backdrop-blur-md px-3 py-2.5 safe-bottom">
+                <footer className="flex-shrink-0 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 safe-bottom border-t border-white/5">
                     {/* Próxima música */}
                     {nextSong && !offScriptSong && (
-                        <p className="text-center text-[10px] text-slate-500 font-bold uppercase tracking-widest mb-2">
+                        <p className="text-center text-[9px] text-slate-500 font-bold uppercase tracking-widest mb-1 truncate">
                             A seguir: {nextSong.title}
                         </p>
                     )}
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center justify-between gap-2">
                         <button
                             onClick={handlePrev}
-                            disabled={currentIndex === 0 && !offScriptSong}
-                            className="flex-1 flex items-center justify-center gap-2 py-3 bg-white/10 hover:bg-white/20 rounded-2xl font-bold text-sm disabled:opacity-30 transition-all active:scale-95"
+                            disabled={currentPage === 0 && currentIndex === 0 && !offScriptSong}
+                            className="flex items-center justify-center gap-1 px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-xl font-bold text-xs disabled:opacity-30 transition-all active:scale-95 min-w-[92px]"
                         >
-                            <CaretLeft size={20} weight="bold" />
+                            <CaretLeft size={15} weight="bold" />
                             Anterior
                         </button>
 
                         {/* Indicador de posição */}
-                        <div className="flex flex-col items-center gap-1.5">
+                        <div className="flex flex-col items-center gap-1">
                             {/* Indicador de PÁGINA (dentro da música) */}
                             {totalPages > 1 && (
-                                <span className="text-[10px] text-indigo-400 font-black uppercase tracking-wider bg-indigo-500/10 px-2 py-0.5 rounded-full">
+                                <span className="text-[9px] text-indigo-400 font-black uppercase tracking-wider bg-indigo-500/10 px-2 py-0.5 rounded-full leading-none">
                                     Pág {currentPage + 1}/{totalPages}
                                 </span>
                             )}
@@ -802,18 +1125,18 @@ const StageMode = ({ onClose }) => {
                                 ))}
                                 {totalSongs > 7 && <span className="text-[9px] text-slate-500 self-end">...</span>}
                             </div>
-                            <span className="text-[9px] text-slate-500 font-bold tracking-widest">
+                            <span className="text-[9px] text-slate-500 font-bold tracking-widest leading-none">
                                 MÚSICA {currentIndex + 1}/{totalSongs}
                             </span>
                         </div>
 
                         <button
                             onClick={handleNext}
-                            disabled={currentIndex === totalSongs - 1 && !offScriptSong}
-                            className="flex-1 flex items-center justify-center gap-2 py-3 bg-indigo-600 hover:bg-indigo-500 rounded-2xl font-bold text-sm disabled:opacity-30 transition-all active:scale-95"
+                            disabled={currentPage >= totalPages - 1 && currentIndex === totalSongs - 1 && !offScriptSong}
+                            className="flex items-center justify-center gap-1 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 rounded-xl font-bold text-xs disabled:opacity-30 transition-all active:scale-95 min-w-[92px]"
                         >
                             Próxima
-                            <CaretRight size={20} weight="bold" />
+                            <CaretRight size={15} weight="bold" />
                         </button>
                     </div>
                 </footer>
@@ -985,13 +1308,25 @@ const StageMode = ({ onClose }) => {
                         </button>
                     </div>
 
-                    {/* Busca Rápida (CTRL+F) */}
+                    {/* Ir para Teleprompter */}
+                    <button
+                        type="button"
+                        onClick={handleOpenTeleprompter}
+                        disabled={!activeRepertoire}
+                        className="px-3 py-2 rounded-xl transition-all text-xs font-black uppercase tracking-wider flex items-center gap-1.5 bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 active:scale-95 disabled:opacity-35 disabled:pointer-events-none"
+                        title={activeRepertoire ? 'Ir para o Modo Teleprompter' : 'Selecione um repertório para usar o Teleprompter'}
+                    >
+                        <MonitorPlay size={16} weight="bold" />
+                        <span className="hidden xl:inline">Teleprompter</span>
+                    </button>
+
+                    {/* Busca Rápida (F2 / CTRL+F) */}
                     <button 
                         onClick={() => setIsSearchOpen(!isSearchOpen)}
                         className={`p-2.5 rounded-xl transition-all ${
                             isSearchOpen ? 'bg-indigo-600 text-white' : 'hover:bg-white/10 text-slate-400 hover:text-white'
                         }`}
-                        title="Buscar Música no Palco (Ctrl + F)"
+                        title="Buscar Música no Palco (F2 ou Ctrl + F)"
                     >
                         <MagnifyingGlass size={20} weight="bold" />
                     </button>
@@ -1074,62 +1409,6 @@ const StageMode = ({ onClose }) => {
                 </div>
             </main>
 
-            {/* Modal de Busca Rápida (Off-Script) */}
-            {isSearchOpen && (
-                <div className="absolute top-[80px] right-4 md:right-16 lg:right-32 w-full max-w-md bg-slate-900 rounded-3xl border border-white/10 shadow-2xl p-4 z-[150] animate-in slide-in-from-top-4 duration-200">
-                    <div className="flex bg-slate-950/50 rounded-2xl items-center px-4 mb-3 border border-white/5 focus-within:border-indigo-500/50 transition-colors">
-                        <MagnifyingGlass size={20} className="text-slate-400" />
-                        <input 
-                            ref={searchInputRef}
-                            type="text" 
-                            name="stage-search"
-                            autoComplete="off"
-                            placeholder="Pesquisar pedido da plateia..."
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            className="bg-transparent border-none text-white outline-none w-full p-4 placeholder-slate-500 font-bold"
-                        />
-                    </div>
-                    {searchQuery.length > 0 && (
-                        <ul className="max-h-64 overflow-y-auto space-y-1 pr-2 mt-2 custom-scrollbar">
-                            {filteredSearch.map(s => (
-                                <li key={s.id}>
-                                    <button
-                                        onClick={() => {
-                                            setOffScriptSong(s);
-                                            setIsSearchOpen(false);
-                                            setCurrentPage(0);
-                                        }}
-                                        className="w-full text-left p-3 hover:bg-white/10 rounded-xl transition-all focus:bg-white/10 outline-none flex justify-between items-center group"
-                                    >
-                                        <div>
-                                            <div className="text-sm font-bold text-white group-hover:text-amber-400 transition-colors truncate max-w-[200px]">{s.title}</div>
-                                            <div className="text-xs text-slate-500 truncate">{s.artist || 'Desconhecido'}</div>
-                                        </div>
-                                        {s.key && (
-                                            <div className="text-[10px] text-amber-400/80 font-bold px-2 py-1 bg-amber-500/10 rounded-md">
-                                                {s.key}
-                                            </div>
-                                        )}
-                                    </button>
-                                </li>
-                            ))}
-                            {filteredSearch.length === 0 && (
-                                <li className="text-center p-4 text-xs font-bold text-slate-500 uppercase tracking-widest">Nenhuma música encontrada</li>
-                            )}
-                        </ul>
-                    )}
-                    <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between">
-                        <span className="text-[9px] text-slate-600 font-bold uppercase tracking-widest">
-                            Busca em toda biblioteca
-                        </span>
-                        <span className="text-[9px] text-slate-600 font-bold uppercase tracking-widest bg-white/5 px-2 py-1 rounded">
-                            ESC p/ FECHAR
-                        </span>
-                    </div>
-                </div>
-            )}
-
             {/* Rodapé / Progress Indicator */}
             <footer className={`flex-shrink-0 ${totalPages === 1 && !nextSong ? 'h-8' : 'h-16'} flex items-center justify-between px-6 bg-gradient-to-t from-black/50 to-transparent pointer-events-none`}>
                 <div className="flex gap-2">
@@ -1189,6 +1468,9 @@ const StageMode = ({ onClose }) => {
                     </div>
                 </div>
             </div>
+
+            {/* Modal de Busca Rápida (Off-Script) fora da escala do palco */}
+            {renderSearchModal()}
         </div>
     );
 };

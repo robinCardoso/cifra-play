@@ -4,9 +4,11 @@ import { X, CaretRight, CaretLeft, BookOpen, ArrowLeft } from '@phosphor-icons/r
 
 const Teleprompter = () => {
     const {
-        isTeleprompterOpen, setIsTeleprompterOpen,
+        isTeleprompterOpen,
+        teleprompterFromStage,
+        closeTeleprompter,
         activeRepertoire, songLibrary,
-        setActiveSongId, setIsStageMode
+        setActiveSongId, isStageMode, setIsStageMode
     } = useLibrary();
 
     const [tpGroups, setTpGroups] = useState([]);
@@ -32,8 +34,13 @@ const Teleprompter = () => {
         if (current) groups.push(current);
 
         setTpGroups(groups);
-        setCurrentPage(0);
     }, [activeRepertoire, songLibrary, isTeleprompterOpen]);
+
+    useEffect(() => {
+        if (isTeleprompterOpen) {
+            setCurrentPage(0);
+        }
+    }, [activeRepertoire?.id, isTeleprompterOpen]);
 
     const handleNext = () => {
         if (currentPage < tpGroups.length - 1) setCurrentPage(prev => prev + 1);
@@ -44,16 +51,26 @@ const Teleprompter = () => {
     };
 
     useEffect(() => {
+        const isOnTop = isTeleprompterOpen && (!isStageMode || teleprompterFromStage);
+        if (!isOnTop) return;
         const handleKeys = (e) => {
             if (e.key === 'Escape') {
-                setIsTeleprompterOpen(false);
+                e.preventDefault();
+                closeTeleprompter();
+                return;
             }
-            if (e.key === 'ArrowRight' || e.key === ' ') handleNext();
-            if (e.key === 'ArrowLeft') handlePrev();
+            if (e.key === 'ArrowRight' || e.key === ' ') {
+                e.preventDefault();
+                handleNext();
+            }
+            if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                handlePrev();
+            }
         };
         window.addEventListener('keydown', handleKeys);
         return () => window.removeEventListener('keydown', handleKeys);
-    }, [currentPage, tpGroups]);
+    }, [currentPage, tpGroups, isTeleprompterOpen, isStageMode, teleprompterFromStage]);
 
     if (!isTeleprompterOpen || !activeRepertoire) return null;
 
@@ -74,7 +91,7 @@ const Teleprompter = () => {
     const sz = getTpSizes(group.songs.length, tpColumns);
 
     return (
-        <div className="fixed inset-0 z-[150] bg-[#0a0a0f] text-white flex flex-col font-sans animate-in fade-in duration-300 overflow-hidden">
+        <div className={`fixed inset-0 ${teleprompterFromStage ? 'z-[550]' : 'z-[150]'} bg-[#0a0a0f] text-white flex flex-col font-sans animate-in fade-in duration-300 overflow-hidden`}>
 
 
             {/* HEADER COM CONTROLES */}
@@ -98,10 +115,11 @@ const Teleprompter = () => {
                     </div>
                 </div>
                 <button 
-                    onClick={() => setIsTeleprompterOpen(false)}
+                    onClick={closeTeleprompter}
                     className="flex items-center gap-1.5 px-3 py-1 bg-red-600 hover:bg-red-700 rounded text-sm font-semibold transition-colors"
+                    title={teleprompterFromStage ? 'Voltar para o Palco (Esc)' : 'Fechar Teleprompter (Esc)'}
                 >
-                    <X weight="bold" /> Fechar
+                    <X weight="bold" /> {teleprompterFromStage ? 'Voltar ao Palco' : 'Fechar'}
                 </button>
             </header>
 
@@ -129,7 +147,11 @@ const Teleprompter = () => {
                                 key={song.id + '-' + i} 
                                 onClick={() => {
                                     setActiveSongId(song.id);
-                                    setIsStageMode(true);
+                                    if (teleprompterFromStage) {
+                                        closeTeleprompter();
+                                    } else {
+                                        setIsStageMode(true);
+                                    }
                                 }}
                                 className="group cursor-pointer rounded-lg px-2 py-1 transition-colors hover:bg-white/5"
                                 style={{ marginBottom: sz.gap }}
