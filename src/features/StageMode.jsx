@@ -200,6 +200,7 @@ const StageMode = ({ onClose }) => {
     const { 
         activeRepertoire, 
         songLibrary, 
+        keys,
         fontSize, setFontSize,
         columnCount, setColumnCount,
         activeSongId,
@@ -234,6 +235,8 @@ const StageMode = ({ onClose }) => {
     const [isSearchOpen, setIsSearchOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [searchSelectedIndex, setSearchSelectedIndex] = useState(0);
+    const [isKeyPickerOpen, setIsKeyPickerOpen] = useState(false);
+    const [draftKey, setDraftKey] = useState('');
     const [offScriptSong, setOffScriptSong] = useState(() => {
         if (activeSongId && activeRepertoire && !activeRepertoire.songIds.includes(activeSongId)) {
             return songLibrary.find(s => s.id === activeSongId) || null;
@@ -648,6 +651,14 @@ const StageMode = ({ onClose }) => {
         const handleKeys = (e) => {
             if (isTeleprompterOpen) return;
 
+            if (isKeyPickerOpen) {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setIsKeyPickerOpen(false);
+                }
+                return;
+            }
+
             // Se a busca estiver aberta, ignore setas (deixe o usuário digitar)
             if (isSearchOpen) {
                 if (e.key === 'Escape' || e.key === 'F2') {
@@ -684,7 +695,7 @@ const StageMode = ({ onClose }) => {
         };
         window.addEventListener('keydown', handleKeys);
         return () => window.removeEventListener('keydown', handleKeys);
-    }, [currentPage, totalPages, currentIndex, offScriptSong, isSearchOpen, isEditing, currentSong?.id, isTeleprompterOpen]);
+    }, [currentPage, totalPages, currentIndex, offScriptSong, isSearchOpen, isKeyPickerOpen, isEditing, currentSong?.id, isTeleprompterOpen]);
 
     useEffect(() => {
         return () => {
@@ -732,6 +743,112 @@ const StageMode = ({ onClose }) => {
               .sort((a, b) => a.rank - b.rank)
               .slice(0, 10)
         : [];
+
+    const openKeyPicker = () => {
+        setDraftKey(currentSong?.key || '');
+        setIsKeyPickerOpen(true);
+    };
+
+    const handleSaveKey = (e) => {
+        if (e) e.preventDefault();
+        if (!currentSong?.id) return;
+        updateSong(currentSong.id, { key: draftKey.trim() });
+        setIsKeyPickerOpen(false);
+    };
+
+    const renderKeyPickerModal = () => {
+        if (!isKeyPickerOpen) return null;
+        const availableKeys = Array.isArray(keys) && keys.length > 0
+            ? keys
+            : ['C', 'Cm', 'C#', 'C#m', 'D', 'Dm', 'D#', 'D#m', 'E', 'Em', 'F', 'Fm', 'F#', 'F#m', 'G', 'Gm', 'G#', 'G#m', 'A', 'Am', 'A#', 'A#m', 'B', 'Bm'];
+
+        return (
+            <>
+                <div
+                    className="fixed inset-0 z-[540] bg-black/60 backdrop-blur-[2px]"
+                    onClick={() => setIsKeyPickerOpen(false)}
+                />
+                <form
+                    onSubmit={handleSaveKey}
+                    className="fixed top-[76px] left-3 right-3 sm:left-6 sm:right-auto sm:w-full sm:max-w-sm bg-slate-900 rounded-2xl border border-white/15 shadow-2xl p-4 z-[550] animate-in slide-in-from-top-3 duration-200"
+                >
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                        <div className="min-w-0">
+                            <span className="text-[10px] font-black uppercase tracking-widest text-indigo-400 block">
+                                Alterar Tom da Música
+                            </span>
+                            <h3 className="text-sm font-bold text-white truncate">{currentSong.title}</h3>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setIsKeyPickerOpen(false)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+                            title="Fechar (Esc)"
+                        >
+                            <X size={15} weight="bold" />
+                        </button>
+                    </div>
+
+                    <div className="grid grid-cols-6 gap-1.5 mb-3">
+                        {availableKeys.map((k) => {
+                            const selected = draftKey.trim() === k;
+                            return (
+                                <button
+                                    key={k}
+                                    type="button"
+                                    onClick={() => setDraftKey(k)}
+                                    className={`py-1.5 rounded-lg text-xs font-black transition-all border ${
+                                        selected
+                                            ? 'bg-indigo-600 text-white border-indigo-400 shadow-sm'
+                                            : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10 hover:text-white'
+                                    }`}
+                                >
+                                    {k}
+                                </button>
+                            );
+                        })}
+                    </div>
+
+                    <div className="flex items-center gap-2 mb-3">
+                        <input
+                            type="text"
+                            value={draftKey}
+                            onChange={(e) => setDraftKey(e.target.value)}
+                            placeholder="Ou digite um tom (ex: Bb, F#m7)..."
+                            className="flex-1 bg-slate-950/80 border border-white/10 focus:border-indigo-500/70 rounded-xl px-3 py-2 text-xs font-bold text-white placeholder-slate-500 outline-none"
+                        />
+                        {draftKey && (
+                            <button
+                                type="button"
+                                onClick={() => setDraftKey('')}
+                                className="px-2.5 py-2 rounded-xl text-[11px] font-bold bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
+                                title="Remover tom"
+                            >
+                                Limpar
+                            </button>
+                        )}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-white/10">
+                        <button
+                            type="button"
+                            onClick={() => setIsKeyPickerOpen(false)}
+                            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white/5 hover:bg-white/10 text-slate-300 transition-colors"
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="submit"
+                            className="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider bg-indigo-600 hover:bg-indigo-500 text-white transition-colors flex items-center gap-1.5 shadow-sm"
+                        >
+                            <Check size={14} weight="bold" />
+                            <span>Salvar Tom</span>
+                        </button>
+                    </div>
+                </form>
+            </>
+        );
+    };
 
     const selectSearchResult = (song) => {
         if (!song) return;
@@ -932,16 +1049,24 @@ const StageMode = ({ onClose }) => {
                 <header className="flex-shrink-0 bg-slate-900/95 backdrop-blur-md px-3.5 py-2.5 flex items-center justify-between border-b border-white/10 safe-top">
                     <div className="flex flex-col min-w-0 flex-1 pr-2">
                         {activeRepertoire && (
-                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest">
+                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest leading-none mb-0.5">
                                 {offScriptSong ? '⚡ Fora de Roteiro' : `Música ${currentIndex + 1} de ${totalSongs}`}
                             </span>
                         )}
-                        <h2 className="font-black text-sm sm:text-base leading-tight truncate">
-                            {currentSong.title}
-                        </h2>
-                        {currentSong.key && (
-                            <span className="text-indigo-300 text-[11px] font-bold">Tom: {currentSong.key}</span>
-                        )}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                            <h2 className="font-black text-sm sm:text-base leading-tight truncate">
+                                {currentSong.title}
+                            </h2>
+                            <button
+                                type="button"
+                                onClick={openKeyPicker}
+                                className="inline-flex items-baseline gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/15 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-300 flex-shrink-0 transition-colors"
+                                title="Alterar Tom"
+                            >
+                                <span className="text-[9px] uppercase font-bold text-indigo-400/80">Tom</span>
+                                <span className="font-black text-[11px]">{currentSong.key || '--'}</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div className="flex items-center gap-1 flex-shrink-0">
@@ -1082,8 +1207,9 @@ const StageMode = ({ onClose }) => {
                 </main>
 
 
-                {/* Modal de Busca Rápida (Off-Script) */}
+                {/* Modal de Busca Rápida (Off-Script) e Seletor de Tom */}
                 {renderSearchModal()}
+                {renderKeyPickerModal()}
 
                 {/* ── Footer Mobile: navegação e indicador ── */}
                 <footer className="flex-shrink-0 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 safe-bottom border-t border-white/5">
@@ -1165,32 +1291,37 @@ const StageMode = ({ onClose }) => {
             
             {/* Header de Controle do Palco Modernizado */}
             <header className="flex-shrink-0 h-[68px] md:h-[72px] bg-slate-900/95 backdrop-blur-md px-5 md:px-6 flex items-center justify-between border-b border-white/10 relative z-20 w-full transition-all">
-                <div className="flex items-center gap-3.5 min-w-0">
+                <div className="flex items-center gap-3 min-w-0">
                     <div className="flex flex-col min-w-0">
                         {offScriptSong ? (
-                            <span className="text-amber-400 text-[10px] font-black uppercase tracking-widest flex items-center gap-1">
+                            <span className="text-amber-400 text-[10px] font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
                                 <ArrowUUpLeft weight="bold"/> Fora de Roteiro
                             </span>
                         ) : activeRepertoire ? (
-                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest leading-none">
+                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest leading-none mb-1">
                                 Música {currentIndex + 1} de {activeRepertoire.songIds.length}
                             </span>
                         ) : (
-                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest leading-none flex items-center gap-1">
+                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
                                 <MusicNotes weight="bold" /> Ensaio Avulso
                             </span>
                         )}
-                        <h2 className={`text-xl md:text-2xl font-black truncate max-w-xs md:max-w-md ${offScriptSong ? 'text-amber-400' : 'text-white'}`}>
-                            {currentSong.title}
-                        </h2>
-                    </div>
-
-                    {currentSong.key && (
-                        <div className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 flex-shrink-0">
-                            <span className="text-[10px] uppercase font-bold text-indigo-400/80">Tom</span>
-                            <span className="font-black text-xs md:text-sm">{currentSong.key}</span>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                            <h2 className={`text-xl md:text-2xl font-black leading-none truncate max-w-xs md:max-w-md ${offScriptSong ? 'text-amber-400' : 'text-white'}`}>
+                                {currentSong.title}
+                            </h2>
+                            <button
+                                type="button"
+                                onClick={openKeyPicker}
+                                className="inline-flex items-baseline gap-1.5 px-2.5 py-1 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/30 border border-indigo-500/30 hover:border-indigo-400/50 text-indigo-300 flex-shrink-0 transition-all active:scale-95"
+                                title="Clique para alterar e salvar o Tom"
+                            >
+                                <span className="text-[10px] uppercase font-bold text-indigo-400/80 leading-none">Tom</span>
+                                <span className="font-black text-xs md:text-sm leading-none">{currentSong.key || '--'}</span>
+                                <PencilSimple size={11} weight="bold" className="text-indigo-400/70 self-center" />
+                            </button>
                         </div>
-                    )}
+                    </div>
 
                     {offScriptSong && (
                         <button 
@@ -1469,8 +1600,9 @@ const StageMode = ({ onClose }) => {
                 </div>
             </div>
 
-            {/* Modal de Busca Rápida (Off-Script) fora da escala do palco */}
+            {/* Modal de Busca Rápida (Off-Script) e Seletor de Tom fora da escala do palco */}
             {renderSearchModal()}
+            {renderKeyPickerModal()}
         </div>
     );
 };
