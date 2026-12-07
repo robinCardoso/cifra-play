@@ -3,6 +3,8 @@
  * Suporta: Letras.mus.br e Cifra Club
  */
 
+import { BOLD_CHORD_RE, BRACKET_CHORD_RE, chordToSongKey, isChordToken } from './chordUtils.js';
+
 export const IMPORT_FETCH_TIMEOUT_MS = 25_000;
 const MAX_PARSE_CHARS = 200_000;
 
@@ -47,15 +49,22 @@ export function formatLyricsToCifraPlay(rawText) {
  * Converte notação markdown do Jina/CifraClub com acordes em negrito (**E**)
  * para a notação oficial do Cifra&Play com colchetes ([E])
  */
+/** Linha de tablatura: começa com o nome da corda seguido de "|-" (ex.: "E|---5---|", "(4x) D|---"). */
+const TAB_LINE_RE = /[A-Ga-g]\|-/;
+/** Marcadores de repetição do Cifra Club que não fazem parte da letra. */
+const CIFRA_MARKER_RE = /\bParte\s+\d+\s+de\s+\d+\b|\(\d+x\)/gi;
+
 export function convertMarkdownChordsToCifraPlay(text) {
   if (!text) return '';
 
   // Linha a linha evita regex pesada em respostas enormes do proxy
   const converted = text
     .split(/\r?\n/)
+    .filter((line) => !TAB_LINE_RE.test(line))
     .map((line) =>
       line
-        .replace(/\*\*([A-G][b#]?(?:m|maj|min|dim|aug|sus|[0-9]|\+|M|-)*\/?(?:[A-G][b#]?)?)\*\*/g, '[$1]')
+        .replace(CIFRA_MARKER_RE, '')
+        .replace(BOLD_CHORD_RE, '[$1]')
         .replace(/[\u200B-\u200D\uFEFF]/g, '')
     )
     .join('\n');
@@ -94,8 +103,10 @@ export function parseHeaderTitle(titleHeader) {
  */
 export function inferSongKey(lyrics) {
   if (!lyrics) return '';
-  const match = lyrics.match(/\[([A-G][b#]?(?:m|#)?)\]/);
-  return match ? match[1] : '';
+  for (const match of lyrics.matchAll(BRACKET_CHORD_RE)) {
+    if (isChordToken(match[1])) return chordToSongKey(match[1]);
+  }
+  return '';
 }
 
 function trimForParse(text) {
@@ -143,6 +154,8 @@ export function parseSongFromJinaResponse(rawText, sourceUrl) {
     artist: headerInfo.artist || '',
     lyrics: formattedLyrics,
     key: inferredKey,
+    // Tom em que os acordes estão escritos. Não muda quando o usuário ajusta o tom.
+    originalKey: inferredKey,
     style: '',
     sourceUrl: sourceUrl.trim(),
   };

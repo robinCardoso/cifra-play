@@ -111,6 +111,7 @@ const ImportSongModal = () => {
       artist: previewData.artist.trim(),
       lyrics: previewData.lyrics,
       key: previewData.key || '',
+      originalKey: previewData.originalKey || '',
       style: previewData.style || ''
     });
 

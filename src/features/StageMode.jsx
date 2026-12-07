@@ -1,6 +1,24 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useLibrary } from '../store/LibraryContext';
 import useIsMobile from '../hooks/useIsMobile';
+import {
+    isChordToken,
+    getPlayableLyrics,
+    songKeyPatch,
+    transposeChordToken,
+    prefersFlats,
+    splitChordSegments,
+    getChordPlacements,
+    plainLyricLine,
+    insertChordAt,
+    removeChordAt,
+    renameChordAt,
+    moveChord,
+    findPlacementIndex,
+    nextWordStart,
+    prevWordStart,
+} from '../services/chordUtils';
+import ChordEditLine from './ChordEditLine';
 import { 
   CaretLeft, 
   CaretRight, 
@@ -212,6 +230,16 @@ const StageMode = ({ onClose }) => {
     const [isEditing, setIsEditing] = useState(false);
     const [editStanzas, setEditStanzas] = useState(() => [['']]);
     const editStanzasRef = useRef([['']]);
+    // Modo Acordes dentro da edição: posicionar acordes sobre a letra
+    const [chordMode, setChordMode] = useState(false);
+    const [chordSel, setChordSel] = useState(null); // { stanzaIndex, lineIndex, idx }
+    const chordModeRef = useRef(false);
+    const chordSelRef = useRef(null);
+    const chordHistoryRef = useRef([]);
+    useEffect(() => {
+        chordModeRef.current = chordMode;
+        chordSelRef.current = chordSel;
+    }, [chordMode, chordSel]);
     const [currentIndex, setCurrentIndex] = useState(() => {
         if (activeSongId && activeRepertoire) {
             const index = activeRepertoire.songIds.indexOf(activeSongId);
@@ -319,7 +347,10 @@ const StageMode = ({ onClose }) => {
     // Mobile: telas estreitas não exibem 2 colunas (a preferência 2 col. vale no desktop/ensaio).
     const effectiveCols = isMobile ? 1 : activeCols;
 
-    const displayLyrics = isEditing ? serializeLyrics(editStanzas) : (currentSong?.lyrics ?? '');
+    // Na edição mostra o texto salvo (tom original). No palco, os acordes acompanham o tom escolhido.
+    const displayLyrics = isEditing
+        ? serializeLyrics(editStanzas)
+        : (currentSong ? getPlayableLyrics(currentSong) : '');
 
     const saveLyricsDebounced = (songId, lyrics) => {
         pendingLyricsRef.current = lyrics;
@@ -362,6 +393,51 @@ const StageMode = ({ onClose }) => {
         const serialized = serializeLyrics(nextStanzas);
         pendingLyricsRef.current = serialized;
         if (currentSong?.id) saveLyricsDebounced(currentSong.id, serialized);
+    };
+
+    // ── Modo Acordes: alterações de posição (com desfazer) ──
+    const applyLineChange = (stanzaIndex, lineIndex, transform) => {
+        const current = editStanzasRef.current;
+        if (current[stanzaIndex]?.[lineIndex] === undefined) return null;
+        const next = current.map((s, sIdx) =>
+            sIdx === stanzaIndex ? s.map((l, lIdx) => (lIdx === lineIndex ? transform(l) : l)) : s
+        );
+        chordHistoryRef.current = [...chordHistoryRef.current.slice(-99), current];
+        commitEditStanzas(next);
+        return next;
+    };
+
+    const chordInsert = (stanzaIndex, lineIndex, offset, chord) => {
+        applyLineChange(stanzaIndex, lineIndex, (l) => insertChordAt(l, offset, chord));
+    };
+
+    const chordRename = (stanzaIndex, lineIndex, idx, chord) => {
+        applyLineChange(stanzaIndex, lineIndex, (l) => renameChordAt(l, idx, chord));
+    };
+
+    const chordMoveTo = (stanzaIndex, lineIndex, idx, offset) => {
+        const line = editStanzasRef.current[stanzaIndex]?.[lineIndex] ?? '';
+        const placement = getChordPlacements(line)[idx];
+        if (!placement) return;
+        const next = applyLineChange(stanzaIndex, lineIndex, (l) => moveChord(l, idx, offset));
+        if (!next) return;
+        // Mantém o acorde selecionado depois de mover (o índice pode mudar pela ordem)
+        const newIdx = findPlacementIndex(next[stanzaIndex][lineIndex], placement.chord, Math.max(0, Math.min(offset, plainLyricLine(line).length)));
+        setChordSel(newIdx >= 0 ? { stanzaIndex, lineIndex, idx: newIdx } : null);
+    };
+
+    const chordDelete = (stanzaIndex, lineIndex, idx) => {
+        applyLineChange(stanzaIndex, lineIndex, (l) => removeChordAt(l, idx));
+        setChordSel(null);
+    };
+
+    const chordUndo = () => {
+        const history = chordHistoryRef.current;
+        if (!history.length) return;
+        const previous = history[history.length - 1];
+        chordHistoryRef.current = history.slice(0, -1);
+        setChordSel(null);
+        commitEditStanzas(previous);
     };
 
     const handleLineCommit = (stanzaIndex, lineIndex, text) => {
@@ -474,6 +550,9 @@ const StageMode = ({ onClose }) => {
         editStanzasRef.current = parsed;
         setEditStanzas(parsed);
         pendingLyricsRef.current = lyrics;
+        chordHistoryRef.current = [];
+        setChordMode(false);
+        setChordSel(null);
         setIsEditing(true);
     };
 
@@ -485,6 +564,9 @@ const StageMode = ({ onClose }) => {
         const finalLyrics = serializeLyrics(cleaned);
         pendingLyricsRef.current = finalLyrics;
         flushPendingLyrics(currentSong?.id);
+        setChordMode(false);
+        setChordSel(null);
+        chordHistoryRef.current = [];
         setIsEditing(false);
     };
 
@@ -530,6 +612,27 @@ const StageMode = ({ onClose }) => {
                 className={`lyric-stanza ${stanzaFlowClass}`}
             >
                 {lines.map((line, lineIndex) => {
+                    if (editable && chordMode) {
+                        const selectedIdx =
+                            chordSel && chordSel.stanzaIndex === stanzaIndex && chordSel.lineIndex === lineIndex
+                                ? chordSel.idx
+                                : null;
+                        return (
+                            <ChordEditLine
+                                key={`${stanzaIndex}-${lineIndex}`}
+                                stanzaIndex={stanzaIndex}
+                                lineIndex={lineIndex}
+                                line={line}
+                                selectedIdx={selectedIdx}
+                                onSelect={(sI, lI, idx) =>
+                                    setChordSel(idx === null ? null : { stanzaIndex: sI, lineIndex: lI, idx })
+                                }
+                                onInsert={chordInsert}
+                                onRename={chordRename}
+                                onMove={chordMoveTo}
+                            />
+                        );
+                    }
                     if (editable) {
                         return (
                             <EditableLyricLine
@@ -545,19 +648,25 @@ const StageMode = ({ onClose }) => {
                             />
                         );
                     }
-                    const parts = line.split(/(\[[^\]]+\])/g);
+                    const segments = splitChordSegments(line);
                     return (
                         <div key={`${stanzaIndex}-${lineIndex}`} className="lyric-line">
-                            {parts.length === 1 && parts[0] === '' ? (
+                            {segments.length === 0 ? (
                                 <>&nbsp;</>
                             ) : (
-                                parts.map((part, partIndex) =>
-                                    /^\[[^\]]+\]$/.test(part) ? (
-                                        <span key={`${stanzaIndex}-${lineIndex}-${partIndex}`} className="chord">{part}</span>
-                                    ) : (
-                                        <React.Fragment key={`${stanzaIndex}-${lineIndex}-${partIndex}`}>{part}</React.Fragment>
-                                    )
-                                )
+                                segments.map((seg, segIndex) => {
+                                    const key = `${stanzaIndex}-${lineIndex}-${segIndex}`;
+                                    if (seg.chord === null) {
+                                        return <React.Fragment key={key}>{seg.text}</React.Fragment>;
+                                    }
+                                    // Acorde em cima, letra embaixo: o acorde fica alinhado à sílaba onde foi escrito
+                                    return (
+                                        <span key={key} className="chord-seg">
+                                            <span className="chord">{seg.chord}</span>
+                                            <span className="chord-text">{seg.text || '\u00A0'}</span>
+                                        </span>
+                                    );
+                                })
                             )}
                         </div>
                     );
@@ -669,7 +778,8 @@ const StageMode = ({ onClose }) => {
             }
 
             if (isEditing) {
-                if (e.key === 'Escape') {
+                // No modo Acordes, o Escape é tratado pelo handler de acordes (limpa seleção antes de sair)
+                if (e.key === 'Escape' && !chordModeRef.current) {
                     exitEditMode();
                 }
                 if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'd' || e.key === 'D')) {
@@ -696,6 +806,56 @@ const StageMode = ({ onClose }) => {
         window.addEventListener('keydown', handleKeys);
         return () => window.removeEventListener('keydown', handleKeys);
     }, [currentPage, totalPages, currentIndex, offScriptSong, isSearchOpen, isKeyPickerOpen, isEditing, currentSong?.id, isTeleprompterOpen]);
+
+    // Atalhos do modo Acordes: ←/→ move (Shift: palavra), Delete remove, Ctrl+Z desfaz, Esc limpa seleção
+    useEffect(() => {
+        if (!isEditing || !chordMode) return;
+        const handleChordKeys = (e) => {
+            const tag = e.target?.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+            if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
+                e.preventDefault();
+                chordUndo();
+                return;
+            }
+
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                if (chordSel) setChordSel(null);
+                else exitEditMode();
+                return;
+            }
+
+            if (!chordSel) return;
+            const { stanzaIndex, lineIndex, idx } = chordSel;
+            const line = editStanzasRef.current[stanzaIndex]?.[lineIndex] ?? '';
+            const placement = getChordPlacements(line)[idx];
+            if (!placement) {
+                setChordSel(null);
+                return;
+            }
+
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                const dir = e.key === 'ArrowRight' ? 1 : -1;
+                const plain = plainLyricLine(line);
+                let target;
+                if (e.shiftKey) {
+                    target = dir > 0 ? nextWordStart(plain, placement.offset) : prevWordStart(plain, placement.offset);
+                } else {
+                    target = Math.max(0, Math.min(plain.length, placement.offset + dir));
+                }
+                if (target !== placement.offset) chordMoveTo(stanzaIndex, lineIndex, idx, target);
+            } else if (e.key === 'Delete' || e.key === 'Backspace') {
+                e.preventDefault();
+                chordDelete(stanzaIndex, lineIndex, idx);
+            }
+        };
+        window.addEventListener('keydown', handleChordKeys);
+        return () => window.removeEventListener('keydown', handleChordKeys);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isEditing, chordMode, chordSel]);
 
     useEffect(() => {
         return () => {
@@ -749,10 +909,21 @@ const StageMode = ({ onClose }) => {
         setIsKeyPickerOpen(true);
     };
 
+    const draftKeyTrimmed = draftKey.trim();
+    const isDraftKeyValid = draftKeyTrimmed === '' || isChordToken(draftKeyTrimmed);
+
+    // Move o tom em semitons (−1/+1) a partir do rascunho, escolhendo bemol ou sustenido pelo destino
+    const stepDraftKey = (semitones) => {
+        if (!isChordToken(draftKeyTrimmed)) return;
+        const sharpName = transposeChordToken(draftKeyTrimmed, semitones, false);
+        setDraftKey(transposeChordToken(draftKeyTrimmed, semitones, prefersFlats(sharpName)));
+    };
+
     const handleSaveKey = (e) => {
         if (e) e.preventDefault();
-        if (!currentSong?.id) return;
-        updateSong(currentSong.id, { key: draftKey.trim() });
+        if (!currentSong?.id || !isDraftKeyValid) return;
+        // Ao trocar o tom, os acordes acompanham (transposição de exibição a partir de originalKey)
+        updateSong(currentSong.id, songKeyPatch(currentSong, draftKeyTrimmed));
         setIsKeyPickerOpen(false);
     };
 
@@ -809,6 +980,28 @@ const StageMode = ({ onClose }) => {
                         })}
                     </div>
 
+                    <div className="flex items-center gap-2 mb-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-auto">Transpor</span>
+                        <button
+                            type="button"
+                            onClick={() => stepDraftKey(-1)}
+                            disabled={!isChordToken(draftKeyTrimmed)}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-black bg-white/5 hover:bg-white/10 text-slate-200 disabled:opacity-30 transition-colors"
+                            title="Baixar 1 semitom"
+                        >
+                            −1
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => stepDraftKey(1)}
+                            disabled={!isChordToken(draftKeyTrimmed)}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-black bg-white/5 hover:bg-white/10 text-slate-200 disabled:opacity-30 transition-colors"
+                            title="Subir 1 semitom"
+                        >
+                            +1
+                        </button>
+                    </div>
+
                     <div className="flex items-center gap-2 mb-3">
                         <input
                             type="text"
@@ -829,7 +1022,17 @@ const StageMode = ({ onClose }) => {
                         )}
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-white/10">
+                    {!isDraftKeyValid ? (
+                    <p className="text-[10px] text-amber-400 font-bold mb-3">
+                        Tom inválido. Use A–G com # ou b (ex.: Bb, F#m).
+                    </p>
+                ) : (
+                    <p className="text-[10px] text-slate-400 mb-3">
+                        Os acordes da letra são transpostos junto com o tom. O texto salvo não muda.
+                    </p>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-white/10">
                         <button
                             type="button"
                             onClick={() => setIsKeyPickerOpen(false)}
@@ -839,7 +1042,8 @@ const StageMode = ({ onClose }) => {
                         </button>
                         <button
                             type="submit"
-                            className="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider bg-indigo-600 hover:bg-indigo-500 text-white transition-colors flex items-center gap-1.5 shadow-sm"
+                            disabled={!isDraftKeyValid}
+                            className="px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider bg-indigo-600 hover:bg-indigo-500 text-white transition-colors flex items-center gap-1.5 shadow-sm disabled:opacity-40"
                         >
                             <Check size={14} weight="bold" />
                             <span>Salvar Tom</span>
@@ -1082,6 +1286,19 @@ const StageMode = ({ onClose }) => {
                         </button>
 
                         {/* Botão de Editar Música */}
+                        {isEditing && (
+                            <button
+                                type="button"
+                                onClick={() => { setChordMode((v) => !v); setChordSel(null); }}
+                                className={`px-2 py-1 rounded-lg transition-all text-[11px] font-black uppercase tracking-wider active:scale-95 border ${
+                                    chordMode
+                                        ? 'bg-indigo-500/30 text-indigo-200 border-indigo-400/60'
+                                        : 'bg-white/10 text-slate-200 border-white/10'
+                                }`}
+                            >
+                                {chordMode ? 'Letra' : 'Acordes'}
+                            </button>
+                        )}
                         <button
                             onClick={() => (isEditing ? exitEditMode() : enterEditMode())}
                             className={`px-2 py-1 rounded-lg transition-all text-[11px] font-black uppercase tracking-wider flex items-center gap-1 active:scale-95 ${
@@ -1129,7 +1346,7 @@ const StageMode = ({ onClose }) => {
                 {/* Aviso quando em modo edição no mobile */}
                 {isEditing && (
                     <div className="bg-amber-500/20 border-b border-amber-500/30 px-3 py-1.5 flex items-center justify-between text-[11px] text-amber-300 font-bold animate-in fade-in">
-                        <span>✏️ Toque em qualquer linha para editar o texto</span>
+                        <span>{chordMode ? '🎸 Toque na letra para inserir acorde · toque num acorde para selecionar' : '✏️ Toque em qualquer linha para editar o texto'}</span>
                         <button onClick={exitEditMode} className="bg-amber-400 text-slate-950 px-2 py-0.5 rounded font-black text-[10px]">
                             Concluir
                         </button>
@@ -1277,6 +1494,18 @@ const StageMode = ({ onClose }) => {
                     }
                     .lyric-line { display: block; line-height: ${MOBILE_LH}; min-height: 1.5em; white-space: pre-wrap; word-break: break-word; }
                     .chord { color: #4ade80; font-weight: 700; }
+                    .chord-seg { display: inline-flex; flex-direction: column; align-items: flex-start; vertical-align: top; max-width: 100%; }
+                    .chord-seg .chord { display: block; font-size: 0.78em; line-height: 1.15; white-space: pre; padding-right: 0.6em; }
+                    .chord-seg .chord-text { display: block; white-space: pre-wrap; word-break: break-word; }
+                    .chord-edit-line { position: relative; cursor: text; }
+                    .chord-chip { position: relative; cursor: grab; touch-action: none; user-select: none; border-radius: 4px; z-index: 1; }
+                    .chord-chip::after { content: ''; position: absolute; inset: -15px -10px; }
+                    .chord-chip.is-selected { outline: 2px solid #fbbf24; outline-offset: 2px; }
+                    .chord-chip.is-dragging { opacity: 0.75; cursor: grabbing; }
+                    [data-off].is-drop-target { background: rgba(99, 102, 241, 0.35); border-radius: 4px; }
+                    .chord-popover { position: absolute; z-index: 30; display: flex; flex-direction: column; gap: 2px; }
+                    .chord-popover input { width: 104px; background: #0f172a; border: 1px solid rgba(251, 191, 36, 0.6); border-radius: 6px; color: #fff; font-weight: 700; font-size: 13px; padding: 3px 6px; outline: none; }
+                    .chord-popover-error { font-size: 10px; color: #f87171; font-weight: 700; }
                     main { column-fill: auto; }
                 `}} />
             </div>
@@ -1290,35 +1519,35 @@ const StageMode = ({ onClose }) => {
         <div className="fixed inset-0 z-[500] bg-slate-950 overflow-hidden flex flex-col text-white">
             
             {/* Header de Controle do Palco Modernizado */}
-            <header className="flex-shrink-0 h-[68px] md:h-[72px] bg-slate-900/95 backdrop-blur-md px-5 md:px-6 flex items-center justify-between border-b border-white/10 relative z-20 w-full transition-all">
+            <header className="flex-shrink-0 h-[50px] md:h-[54px] bg-slate-900/95 backdrop-blur-md px-4 md:px-5 flex items-center justify-between border-b border-white/10 relative z-20 w-full transition-all">
                 <div className="flex items-center gap-3 min-w-0">
                     <div className="flex flex-col min-w-0">
                         {offScriptSong ? (
-                            <span className="text-amber-400 text-[10px] font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
+                            <span className="text-amber-400 text-[10px] font-black uppercase tracking-widest leading-none flex items-center gap-1">
                                 <ArrowUUpLeft weight="bold"/> Fora de Roteiro
                             </span>
                         ) : activeRepertoire ? (
-                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest leading-none mb-1">
+                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest leading-none">
                                 Música {currentIndex + 1} de {activeRepertoire.songIds.length}
                             </span>
                         ) : (
-                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest leading-none mb-1 flex items-center gap-1">
+                            <span className="text-indigo-400 text-[10px] font-black uppercase tracking-widest leading-none flex items-center gap-1">
                                 <MusicNotes weight="bold" /> Ensaio Avulso
                             </span>
                         )}
                         <div className="flex items-center gap-2.5 min-w-0">
-                            <h2 className={`text-xl md:text-2xl font-black leading-none truncate max-w-xs md:max-w-md ${offScriptSong ? 'text-amber-400' : 'text-white'}`}>
+                            <h2 className={`text-base md:text-lg font-black leading-tight truncate max-w-xs md:max-w-md ${offScriptSong ? 'text-amber-400' : 'text-white'}`}>
                                 {currentSong.title}
                             </h2>
                             <button
                                 type="button"
                                 onClick={openKeyPicker}
-                                className="inline-flex items-baseline gap-1.5 px-2.5 py-1 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/30 border border-indigo-500/30 hover:border-indigo-400/50 text-indigo-300 flex-shrink-0 transition-all active:scale-95"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/30 border border-indigo-500/30 hover:border-indigo-400/50 text-indigo-300 flex-shrink-0 transition-all active:scale-95"
                                 title="Clique para alterar e salvar o Tom"
                             >
-                                <span className="text-[10px] uppercase font-bold text-indigo-400/80 leading-none">Tom</span>
-                                <span className="font-black text-xs md:text-sm leading-none">{currentSong.key || '--'}</span>
-                                <PencilSimple size={11} weight="bold" className="text-indigo-400/70 self-center" />
+                                <span className="text-[9px] uppercase font-bold text-indigo-400/80 leading-none">Tom</span>
+                                <span className="font-black text-[11px] leading-none">{currentSong.key || '--'}</span>
+                                <PencilSimple size={10} weight="bold" className="text-indigo-400/70" />
                             </button>
                         </div>
                     </div>
@@ -1360,9 +1589,23 @@ const StageMode = ({ onClose }) => {
                     </div>
 
                     {/* ── BOTÃO DE EDITAR MÚSICA ── */}
+                    {isEditing && (
+                        <button
+                            type="button"
+                            onClick={() => { setChordMode((v) => !v); setChordSel(null); }}
+                            className={`px-3 py-1.5 rounded-xl transition-all text-xs font-black uppercase tracking-wider flex items-center gap-1.5 active:scale-95 border ${
+                                chordMode
+                                    ? 'bg-indigo-500/30 text-indigo-200 border-indigo-400/60'
+                                    : 'bg-white/10 hover:bg-white/20 text-slate-200 border-white/10'
+                            }`}
+                            title={chordMode ? 'Voltar à edição da letra' : 'Modo Acordes: posicionar acordes sobre a letra'}
+                        >
+                            <span>{chordMode ? 'Letra' : 'Acordes'}</span>
+                        </button>
+                    )}
                     <button 
                         onClick={() => (isEditing ? exitEditMode() : enterEditMode())}
-                        className={`px-3.5 py-2 rounded-xl transition-all text-xs font-black uppercase tracking-wider flex items-center gap-1.5 active:scale-95 shadow-sm ${
+                        className={`px-3 py-1.5 rounded-xl transition-all text-xs font-black uppercase tracking-wider flex items-center gap-1.5 active:scale-95 shadow-sm ${
                             isEditing 
                                 ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 border border-amber-300 ring-2 ring-amber-400/40 shadow-amber-500/30' 
                                 : 'bg-white/10 hover:bg-white/20 text-slate-200 border border-white/10'
@@ -1444,7 +1687,7 @@ const StageMode = ({ onClose }) => {
                         type="button"
                         onClick={handleOpenTeleprompter}
                         disabled={!activeRepertoire}
-                        className="px-3 py-2 rounded-xl transition-all text-xs font-black uppercase tracking-wider flex items-center gap-1.5 bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 active:scale-95 disabled:opacity-35 disabled:pointer-events-none"
+                        className="px-3 py-1.5 rounded-xl transition-all text-xs font-black uppercase tracking-wider flex items-center gap-1.5 bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 active:scale-95 disabled:opacity-35 disabled:pointer-events-none"
                         title={activeRepertoire ? 'Ir para o Modo Teleprompter' : 'Selecione um repertório para usar o Teleprompter'}
                     >
                         <MonitorPlay size={16} weight="bold" />
@@ -1454,30 +1697,30 @@ const StageMode = ({ onClose }) => {
                     {/* Busca Rápida (F2 / CTRL+F) */}
                     <button 
                         onClick={() => setIsSearchOpen(!isSearchOpen)}
-                        className={`p-2.5 rounded-xl transition-all ${
+                        className={`p-1.5 rounded-xl transition-all ${
                             isSearchOpen ? 'bg-indigo-600 text-white' : 'hover:bg-white/10 text-slate-400 hover:text-white'
                         }`}
                         title="Buscar Música no Palco (F2 ou Ctrl + F)"
                     >
-                        <MagnifyingGlass size={20} weight="bold" />
+                        <MagnifyingGlass size={18} weight="bold" />
                     </button>
 
                     {/* Tela Cheia */}
                     <button 
                         onClick={toggleFullscreen}
-                        className="p-2.5 hover:bg-white/10 rounded-xl transition-all text-slate-400 hover:text-white"
+                        className="p-1.5 hover:bg-white/10 rounded-xl transition-all text-slate-400 hover:text-white"
                         title="Tela Cheia (F11)"
                     >
-                        <ArrowsOut size={20} weight="bold" />
+                        <ArrowsOut size={18} weight="bold" />
                     </button>
 
                     {/* Fechar Palco */}
                     <button 
                         onClick={onClose}
-                        className="p-2.5 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white rounded-xl transition-all border border-red-500/20 active:scale-95"
+                        className="p-1.5 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white rounded-xl transition-all border border-red-500/20 active:scale-95"
                         title="Sair do Palco (Esc)"
                     >
-                        <X size={20} weight="bold" />
+                        <X size={18} weight="bold" />
                     </button>
                 </div>
             </header>
@@ -1487,12 +1730,25 @@ const StageMode = ({ onClose }) => {
                 <div className="bg-amber-500/15 border-b border-amber-500/30 py-2 px-6 flex items-center justify-between text-amber-300 text-xs font-medium z-10 animate-in slide-in-from-top-1">
                     <div className="flex items-center gap-2">
                         <PencilSimple size={16} weight="bold" className="text-amber-400" />
-                        <span><strong>Modo de Edição Ativo:</strong> As colunas enchem em ordem (esquerda → direita). Linhas “soltas” são estrofes separadas — use <strong>Backspace</strong> no início da linha para juntar à anterior.</span>
+                        {chordMode ? (
+                            <span><strong>Modo Acordes:</strong> clique na letra para inserir um acorde · arraste ou use ←/→ para mover · Shift encaixa na palavra</span>
+                        ) : (
+                        <span><strong>Modo de Edição Ativo:</strong> As colunas enchem em ordem (esquerda → direita). Linhas “soltas” são estrofes separadas — use <strong>Backspace</strong> no início da linha para juntar à anterior.
+                            {currentSong?.originalKey && currentSong?.key && currentSong.originalKey !== currentSong.key && (
+                                <strong className="ml-2">Editando os acordes no tom original ({currentSong.originalKey}).</strong>
+                            )}</span>
+                        )}
                     </div>
                     <div className="flex items-center gap-4 text-[11px] text-amber-400/80">
-                        <span><strong>Enter:</strong> nova linha</span>
-                        <span><strong>Ctrl+Enter:</strong> nova estrofe</span>
-                        <span><strong>Backspace</strong> (início da linha): juntar</span>
+                        {chordMode ? (
+                            <span><strong>Duplo clique:</strong> renomear · <strong>Delete:</strong> remover · <strong>Ctrl+Z:</strong> desfazer</span>
+                        ) : (
+                            <>
+                                <span><strong>Enter:</strong> nova linha</span>
+                                <span><strong>Ctrl+Enter:</strong> nova estrofe</span>
+                                <span><strong>Backspace</strong> (início da linha): juntar</span>
+                            </>
+                        )}
                         <button 
                             onClick={exitEditMode}
                             className="font-black text-slate-950 bg-amber-400 hover:bg-amber-300 px-3 py-1 rounded-lg transition-colors shadow-sm"
@@ -1592,6 +1848,44 @@ const StageMode = ({ onClose }) => {
                     font-weight: 700;
                     font-family: inherit;
                 }
+                .chord-seg {
+                    display: inline-flex;
+                    flex-direction: column;
+                    align-items: flex-start;
+                    vertical-align: top;
+                    max-width: 100%;
+                }
+                .chord-seg .chord {
+                    display: block;
+                    font-size: 0.78em;
+                    line-height: 1.15;
+                    white-space: pre;
+                    padding-right: 0.6em;
+                }
+                .chord-seg .chord-text {
+                    display: block;
+                    white-space: pre-wrap;
+                    word-break: break-word;
+                }
+                .chord-edit-line { position: relative; cursor: text; }
+                .chord-chip { position: relative; cursor: grab; touch-action: none; user-select: none; border-radius: 4px; z-index: 1; }
+                .chord-chip::after { content: ''; position: absolute; inset: -15px -10px; }
+                .chord-chip.is-selected { outline: 2px solid #fbbf24; outline-offset: 2px; }
+                .chord-chip.is-dragging { opacity: 0.75; cursor: grabbing; }
+                [data-off].is-drop-target { background: rgba(99, 102, 241, 0.35); border-radius: 4px; }
+                .chord-popover { position: absolute; z-index: 30; display: flex; flex-direction: column; gap: 2px; }
+                .chord-popover input {
+                    width: 104px;
+                    background: #0f172a;
+                    border: 1px solid rgba(251, 191, 36, 0.6);
+                    border-radius: 6px;
+                    color: #fff;
+                    font-weight: 700;
+                    font-size: 13px;
+                    padding: 3px 6px;
+                    outline: none;
+                }
+                .chord-popover-error { font-size: 10px; color: #f87171; font-weight: 700; }
                 main {
                     column-fill: auto;
                 }
