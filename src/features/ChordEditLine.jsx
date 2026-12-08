@@ -1,5 +1,5 @@
 ﻿import React, { useRef, useState } from 'react';
-import { splitChordSegments, plainLyricLine, snapToWordStart, normalizeChordInput } from '../services/chordUtils';
+import { splitChordSegments, plainLyricLine, snapToWordStart, normalizeChordInput, chordSegmentFlowStyle, chordSegmentDisplayText } from '../services/chordUtils';
 
 const DRAG_THRESHOLD_PX = 4;
 
@@ -228,8 +228,9 @@ export default function ChordEditLine({
     }
     const idx = chordIdx++;
     const selected = selectedIdx === idx;
+    const chordText = chordSegmentDisplayText(seg.chord, seg.text);
     nodes.push(
-      <span key={i} className="chord-seg">
+      <span key={i} className="chord-seg" style={chordSegmentFlowStyle(seg.chord, seg.text)}>
         <span
           className={`chord chord-chip${selected ? ' is-selected' : ''}`}
           onPointerDown={(e) => handleChipPointerDown(e, idx)}
@@ -239,7 +240,7 @@ export default function ChordEditLine({
         >
           {seg.chord}
         </span>
-        <span className="chord-text" data-off={at}>{seg.text || '\u00A0'}</span>
+        <span className="chord-text" data-off={at}>{chordText}</span>
       </span>
     );
   });

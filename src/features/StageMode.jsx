@@ -8,6 +8,8 @@ import {
     transposeChordToken,
     prefersFlats,
     splitChordSegments,
+    chordSegmentFlowStyle,
+    chordSegmentDisplayText,
     getChordPlacements,
     plainLyricLine,
     insertChordAt,
@@ -659,11 +661,12 @@ const StageMode = ({ onClose }) => {
                                     if (seg.chord === null) {
                                         return <React.Fragment key={key}>{seg.text}</React.Fragment>;
                                     }
-                                    // Acorde em cima, letra embaixo: o acorde fica alinhado à sílaba onde foi escrito
+                                    // Intro: NBSP + minWidth. Verso: texto da sílaba, quebra sem degrau.
+                                    const chordText = chordSegmentDisplayText(seg.chord, seg.text);
                                     return (
-                                        <span key={key} className="chord-seg">
+                                        <span key={key} className="chord-seg" style={chordSegmentFlowStyle(seg.chord, seg.text)}>
                                             <span className="chord">{seg.chord}</span>
-                                            <span className="chord-text">{seg.text || '\u00A0'}</span>
+                                            <span className="chord-text">{chordText}</span>
                                         </span>
                                     );
                                 })
@@ -1492,11 +1495,12 @@ const StageMode = ({ onClose }) => {
                         break-inside: avoid;
                         page-break-inside: avoid;
                     }
-                    .lyric-line { display: block; line-height: ${MOBILE_LH}; min-height: 1.5em; white-space: pre-wrap; word-break: break-word; }
+                    .lyric-line { display: block; line-height: ${MOBILE_LH}; min-height: 1.5em; white-space: pre-wrap; word-break: break-word; padding-top: 0.95em; }
                     .chord { color: #4ade80; font-weight: 700; }
-                    .chord-seg { display: inline-flex; flex-direction: column; align-items: flex-start; vertical-align: top; max-width: 100%; }
-                    .chord-seg .chord { display: block; font-size: 0.78em; line-height: 1.15; white-space: pre; padding-right: 0.6em; }
-                    .chord-seg .chord-text { display: block; white-space: pre-wrap; word-break: break-word; }
+                    /* Acorde absoluto: a letra quebra de linha sem o “degrau” do inline-flex */
+                    .chord-seg { position: relative; display: inline; }
+                    .chord-seg .chord { position: absolute; left: 0; bottom: calc(100% - 0.08em); font-size: 0.78em; line-height: 1; white-space: nowrap; padding-right: 0.45em; }
+                    .chord-seg .chord-text { white-space: pre-wrap; word-break: break-word; }
                     .chord-edit-line { position: relative; cursor: text; }
                     .chord-chip { position: relative; cursor: grab; touch-action: none; user-select: none; border-radius: 4px; z-index: 1; }
                     .chord-chip::after { content: ''; position: absolute; inset: -15px -10px; }
@@ -1725,33 +1729,42 @@ const StageMode = ({ onClose }) => {
                 </div>
             </header>
 
-            {/* Banner Flutuante de Ajuda quando em Modo Edição */}
+            {/* Banner compacto de edição — uma linha, sem truncar atalhos */}
             {isEditing && (
-                <div className="bg-amber-500/15 border-b border-amber-500/30 py-2 px-6 flex items-center justify-between text-amber-300 text-xs font-medium z-10 animate-in slide-in-from-top-1">
-                    <div className="flex items-center gap-2">
-                        <PencilSimple size={16} weight="bold" className="text-amber-400" />
+                <div
+                    className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-1 flex items-center gap-3 text-amber-300 text-[11px] font-medium z-10 animate-in slide-in-from-top-1"
+                    title={
+                        chordMode
+                            ? 'Clique para inserir · arraste ou ←/→ para mover · Shift encaixa na palavra · Duplo clique renomeia · Delete remove · Ctrl+Z desfaz'
+                            : 'Enter: nova linha · Ctrl+Enter: nova estrofe · Backspace no início: juntar à anterior · Colunas enchem da esquerda para a direita'
+                    }
+                >
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <PencilSimple size={13} weight="bold" className="text-amber-400 flex-shrink-0" />
                         {chordMode ? (
-                            <span><strong>Modo Acordes:</strong> clique na letra para inserir um acorde · arraste ou use ←/→ para mover · Shift encaixa na palavra</span>
+                            <span className="truncate">
+                                <strong>Acordes</strong>
+                                <span className="text-amber-400/80"> · inserir · ←/→ mover · Shift palavra</span>
+                            </span>
                         ) : (
-                        <span><strong>Modo de Edição Ativo:</strong> As colunas enchem em ordem (esquerda → direita). Linhas “soltas” são estrofes separadas — use <strong>Backspace</strong> no início da linha para juntar à anterior.
-                            {currentSong?.originalKey && currentSong?.key && currentSong.originalKey !== currentSong.key && (
-                                <strong className="ml-2">Editando os acordes no tom original ({currentSong.originalKey}).</strong>
-                            )}</span>
+                            <span className="truncate">
+                                <strong>Editando</strong>
+                                <span className="text-amber-400/80"> · Enter linha · Ctrl+Enter estrofe · ⌫ juntar</span>
+                                {currentSong?.originalKey && currentSong?.key && currentSong.originalKey !== currentSong.key && (
+                                    <span className="ml-1.5 text-amber-200/90">· tom original {currentSong.originalKey}</span>
+                                )}
+                            </span>
                         )}
                     </div>
-                    <div className="flex items-center gap-4 text-[11px] text-amber-400/80">
-                        {chordMode ? (
-                            <span><strong>Duplo clique:</strong> renomear · <strong>Delete:</strong> remover · <strong>Ctrl+Z:</strong> desfazer</span>
-                        ) : (
-                            <>
-                                <span><strong>Enter:</strong> nova linha</span>
-                                <span><strong>Ctrl+Enter:</strong> nova estrofe</span>
-                                <span><strong>Backspace</strong> (início da linha): juntar</span>
-                            </>
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                        {chordMode && (
+                            <span className="hidden md:inline text-amber-400/70 whitespace-nowrap">
+                                2× clique · Del · Ctrl+Z
+                            </span>
                         )}
-                        <button 
+                        <button
                             onClick={exitEditMode}
-                            className="font-black text-slate-950 bg-amber-400 hover:bg-amber-300 px-3 py-1 rounded-lg transition-colors shadow-sm"
+                            className="font-black text-slate-950 bg-amber-400 hover:bg-amber-300 px-2.5 py-0.5 rounded-md transition-colors shadow-sm text-[10px] uppercase tracking-wide"
                         >
                             Concluir
                         </button>
@@ -1842,28 +1855,28 @@ const StageMode = ({ onClose }) => {
                     min-height: 1.6em; /* Garante altura para linhas vazias */
                     white-space: pre-wrap;
                     word-break: break-word;
+                    padding-top: 0.95em; /* espaço para o acorde acima da 1ª linha */
                 }
                 .chord {
                     color: #4ade80;
                     font-weight: 700;
                     font-family: inherit;
                 }
+                /* Acorde absoluto: a letra quebra de linha sem o “degrau” do inline-flex */
                 .chord-seg {
-                    display: inline-flex;
-                    flex-direction: column;
-                    align-items: flex-start;
-                    vertical-align: top;
-                    max-width: 100%;
+                    position: relative;
+                    display: inline;
                 }
                 .chord-seg .chord {
-                    display: block;
+                    position: absolute;
+                    left: 0;
+                    bottom: calc(100% - 0.08em);
                     font-size: 0.78em;
-                    line-height: 1.15;
-                    white-space: pre;
-                    padding-right: 0.6em;
+                    line-height: 1;
+                    white-space: nowrap;
+                    padding-right: 0.45em;
                 }
                 .chord-seg .chord-text {
-                    display: block;
                     white-space: pre-wrap;
                     word-break: break-word;
                 }

@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useLibrary } from '../store/LibraryContext';
+import { getPlayableLyrics, splitChordSegments, chordSegmentFlowStyle, chordSegmentDisplayText } from '../services/chordUtils';
 import { 
   PlusCircle, 
   DownloadSimple, 
@@ -9,8 +10,102 @@ import {
   MusicNotes,
   PencilSimple,
   Columns,
-  CaretLeft
+  CaretLeft,
+  Eye,
+  Code
 } from '@phosphor-icons/react';
+
+/** Preview só-leitura com acordes acima da letra (mesmo visual do palco). */
+function LyricsVisualPreview({ song, className = '', padClass = 'p-8' }) {
+    const lyrics = song ? getPlayableLyrics(song) : '';
+    const stanzas = lyrics
+        ? lyrics.split(/\n\s*\n/).map((s) => s.split('\n'))
+        : [];
+
+    if (!lyrics.trim()) {
+        return (
+            <div className={`${className} ${padClass} text-slate-400 text-sm`}>
+                Sem letra ainda. Volte em Código para colar ou editar.
+            </div>
+        );
+    }
+
+    return (
+        <div className={`${className} ${padClass} overflow-y-auto text-slate-700 dark:text-slate-200`} style={{ WebkitOverflowScrolling: 'touch' }}>
+            <style>{`
+                .editor-chord-seg { position: relative; display: inline; }
+                .editor-chord-seg .editor-chord { position: absolute; left: 0; bottom: calc(100% - 0.08em); color: #22c55e; font-weight: 700; font-size: 0.78em; line-height: 1; white-space: nowrap; padding-right: 0.45em; }
+                .editor-chord-seg .editor-chord-text { white-space: pre-wrap; word-break: break-word; }
+                .editor-lyric-line { display: block; line-height: 1.55; min-height: 1.5em; white-space: pre-wrap; word-break: break-word; padding-top: 0.95em; }
+                .editor-lyric-stanza { margin-bottom: 1.1em; }
+            `}</style>
+            {stanzas.map((lines, stanzaIndex) => (
+                <div key={stanzaIndex} className="editor-lyric-stanza">
+                    {lines.map((line, lineIndex) => {
+                        const segments = splitChordSegments(line);
+                        return (
+                            <div key={`${stanzaIndex}-${lineIndex}`} className="editor-lyric-line">
+                                {segments.length === 0 ? (
+                                    <>&nbsp;</>
+                                ) : (
+                                    segments.map((seg, segIndex) => {
+                                        if (seg.chord === null) {
+                                            return <React.Fragment key={segIndex}>{seg.text}</React.Fragment>;
+                                        }
+                                        const chordText = chordSegmentDisplayText(seg.chord, seg.text);
+                                        return (
+                                            <span
+                                                key={segIndex}
+                                                className="editor-chord-seg"
+                                                style={chordSegmentFlowStyle(seg.chord, seg.text)}
+                                            >
+                                                <span className="editor-chord">{seg.chord}</span>
+                                                <span className="editor-chord-text">{chordText}</span>
+                                            </span>
+                                        );
+                                    })
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            ))}
+        </div>
+    );
+}
+
+function LyricsViewToggle({ mode, onChange }) {
+    return (
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800/50 p-0.5 rounded-lg">
+            <button
+                type="button"
+                onClick={() => onChange('code')}
+                className={`px-2 py-1 text-[10px] font-bold uppercase tracking-wider rounded-md flex items-center gap-1 transition-all ${
+                    mode === 'code'
+                        ? 'bg-white dark:bg-slate-700 text-indigo-500 shadow-sm'
+                        : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                }`}
+                title="Editar texto com [acordes]"
+            >
+                <Code size={12} weight="bold" />
+                Código
+            </button>
+            <button
+                type="button"
+                onClick={() => onChange('visual')}
+                className={`px-2 py-1 text-[10px] font-bold uppercase tracking-wider rounded-md flex items-center gap-1 transition-all ${
+                    mode === 'visual'
+                        ? 'bg-white dark:bg-slate-700 text-indigo-500 shadow-sm'
+                        : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                }`}
+                title="Ver como no palco (acordes acima da letra)"
+            >
+                <Eye size={12} weight="bold" />
+                Visual
+            </button>
+        </div>
+    );
+}
 
 const SongEditor = () => {
     const { 
@@ -22,6 +117,7 @@ const SongEditor = () => {
 
     const textareaRef = useRef(null);
     const audioInputRef = useRef(null);
+    const [lyricsViewMode, setLyricsViewMode] = useState('code');
 
     if (!activeSong) return null;
 
@@ -160,7 +256,8 @@ const SongEditor = () => {
                 {/* Toolbar STICKY — gruda no topo quando o usuário rola para a letra */}
                 <div className="sticky top-0 z-10 flex items-center justify-between px-3 py-2.5 bg-white dark:bg-slate-950 border-b border-slate-100 dark:border-slate-800 gap-2 flex-wrap">
                     <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Letra e Cifras</span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap justify-end">
+                        <LyricsViewToggle mode={lyricsViewMode} onChange={setLyricsViewMode} />
                         <button 
                             onClick={() => { setActiveSongId(activeSong.id); setIsStageMode(true); }}
                             className="bg-indigo-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider active:scale-95"
@@ -178,15 +275,18 @@ const SongEditor = () => {
                         </div>
                     </div>
                 </div>
-                {/* Textarea — cresce com o conteúdo, sem altura mínima forçada */}
-                <textarea
-                    value={activeSong.lyrics}
-                    onChange={(e) => handleFieldChange('lyrics', e.target.value)}
-                    placeholder="Cole aqui sua letra com cifras..."
-                    rows={20}
-                    className="w-full bg-transparent p-4 outline-none resize-none font-mono text-sm leading-relaxed text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-700"
-                    style={{ WebkitOverflowScrolling: 'touch' }}
-                />
+                {lyricsViewMode === 'visual' ? (
+                    <LyricsVisualPreview song={activeSong} padClass="p-4" className="min-h-[20rem] text-sm" />
+                ) : (
+                    <textarea
+                        value={activeSong.lyrics}
+                        onChange={(e) => handleFieldChange('lyrics', e.target.value)}
+                        placeholder="Cole aqui sua letra com cifras..."
+                        rows={20}
+                        className="w-full bg-transparent p-4 outline-none resize-none font-mono text-sm leading-relaxed text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-700"
+                        style={{ WebkitOverflowScrolling: 'touch' }}
+                    />
+                )}
             </div>
 
         </div>
@@ -296,17 +396,20 @@ const SongEditor = () => {
 
             {/* Editor de Letras */}
             <div className="flex-1 flex flex-col bg-white dark:bg-slate-950 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-inner overflow-hidden min-h-0">
-                <div className="flex-shrink-0 border-b border-slate-100 dark:border-slate-800 p-4 flex items-center justify-between">
+                <div className="flex-shrink-0 border-b border-slate-100 dark:border-slate-800 p-4 flex items-center justify-between gap-3 flex-wrap">
                     <span className="text-xs font-black uppercase tracking-widest text-slate-400">Letra e Cifras</span>
-                    <div className="flex items-center gap-4">
+                    <div className="flex items-center gap-3 flex-wrap justify-end">
+                        <LyricsViewToggle mode={lyricsViewMode} onChange={setLyricsViewMode} />
                         <button 
                             onClick={() => { setActiveSongId(activeSong.id); setIsStageMode(true); }}
                             className="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shadow-md"
                         >
                             Ver no Palco
                         </button>
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                            A quebra real e visualizacao final sao validadas no palco
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 hidden xl:inline">
+                            {lyricsViewMode === 'visual'
+                                ? 'Prévia do palco — edite em Código'
+                                : 'A quebra real e paginação final são no palco'}
                         </span>
                         <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800/50 p-1 rounded-lg">
                             <Columns size={14} className="text-slate-400 ml-1" />
@@ -322,14 +425,18 @@ const SongEditor = () => {
                     </div>
                 </div>
                 <div className="flex-1 relative overflow-hidden group min-h-0">
-                    <textarea 
-                        ref={textareaRef}
-                        value={activeSong.lyrics}
-                        onChange={(e) => handleFieldChange('lyrics', e.target.value)}
-                        placeholder="Cole aqui sua letra com cifras..."
-                        className="h-full w-full bg-transparent p-8 outline-none resize-none font-mono text-base md:text-lg leading-[1.75rem] text-slate-700 dark:text-slate-300 placeholder-slate-300 dark:placeholder-slate-800 relative z-30"
-                        style={{ WebkitOverflowScrolling: 'touch' }}
-                    />
+                    {lyricsViewMode === 'visual' ? (
+                        <LyricsVisualPreview song={activeSong} className="h-full text-base md:text-lg" />
+                    ) : (
+                        <textarea 
+                            ref={textareaRef}
+                            value={activeSong.lyrics}
+                            onChange={(e) => handleFieldChange('lyrics', e.target.value)}
+                            placeholder="Cole aqui sua letra com cifras..."
+                            className="h-full w-full bg-transparent p-8 outline-none resize-none font-mono text-base md:text-lg leading-[1.75rem] text-slate-700 dark:text-slate-300 placeholder-slate-300 dark:placeholder-slate-800 relative z-30"
+                            style={{ WebkitOverflowScrolling: 'touch' }}
+                        />
+                    )}
                 </div>
             </div>
         </div>

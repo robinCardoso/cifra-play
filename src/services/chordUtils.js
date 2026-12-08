@@ -150,6 +150,42 @@ export function splitChordSegments(line) {
   return segments;
 }
 
+/** True se o texto do bloco é só espaço/traço (linha de intro), sem letra. */
+function isChordSpacerText(text) {
+  return !/[^\s\u00A0\-–—]/.test(String(text ?? ''));
+}
+
+/**
+ * Texto sob o acorde na renderização.
+ * No intro (`[B]  [F#]`) espaços normais colapsam e os nomes se sobrepõem —
+ * troca por NBSP com largura mínima = nome do acorde + folga.
+ */
+export function chordSegmentDisplayText(chord, text) {
+  const raw = text == null || text === '' ? '' : String(text);
+  if (!isChordSpacerText(raw)) return raw || '\u00A0';
+  // +2: folga entre acordes do intro (fontes proporcionais são mais largas que 1ch)
+  const minLen = String(chord ?? '').length + 2;
+  const cur = [...raw.replace(/\u00A0/g, ' ')].length;
+  if (cur >= minLen) return raw.replace(/ /g, '\u00A0');
+  return '\u00A0'.repeat(minLen);
+}
+
+/**
+ * Estilo de fluxo para um bloco acorde+texto.
+ * Intro (só espaços): inline-block + minWidth para não colar B em F#.
+ * Verso com letra: inline, para a linha quebrar sem “degrau”.
+ */
+export function chordSegmentFlowStyle(chord, text) {
+  const raw = text == null || text === '' ? '\u00A0' : String(text);
+  if (!isChordSpacerText(raw)) return undefined;
+  const minCh = String(chord ?? '').length + 2;
+  return {
+    display: 'inline-block',
+    minWidth: `${minCh}ch`,
+    verticalAlign: 'baseline',
+  };
+}
+
 // ── Posicionamento de acordes dentro de uma linha ───────────────
 // A posição de um acorde é o número de caracteres de letra (sem acordes) antes dele.
 // Seções como [Refrão] não são acordes: contam como texto.

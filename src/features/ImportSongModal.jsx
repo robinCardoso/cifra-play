@@ -45,6 +45,8 @@ const ImportSongModal = () => {
 
   if (!isImportModalOpen) return null;
 
+  const previewHasChords = /\[[A-G](?:#|b)?/.test(previewData?.lyrics || '');
+
   const cancelFetch = () => {
     fetchAbortRef.current?.abort();
     fetchAbortRef.current = null;
@@ -137,7 +139,24 @@ const ImportSongModal = () => {
                 Importar Música por Link
               </h2>
               <p className="text-[11px] text-slate-400">
-                Letras.mus.br ou Cifra Club
+                <a
+                  href="https://www.letras.mus.br/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline decoration-slate-500/50 underline-offset-2 hover:text-indigo-400 hover:decoration-indigo-400 transition-colors"
+                >
+                  Letras.mus.br
+                </a>
+                {' '}(letra) ·{' '}
+                <a
+                  href="https://www.cifraclub.com.br/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline decoration-slate-500/50 underline-offset-2 hover:text-indigo-400 hover:decoration-indigo-400 transition-colors"
+                >
+                  Cifra Club
+                </a>
+                {' '}(letra + acordes)
               </p>
             </div>
           </div>
@@ -162,7 +181,7 @@ const ImportSongModal = () => {
                 <LinkSimpleHorizontal size={20} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="url"
-                  placeholder="Ex: https://www.letras.mus.br/baitaca/249774/"
+                  placeholder="Ex: https://www.cifraclub.com.br/baitaca/do-fundo-da-grota/"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   disabled={loading}
@@ -219,15 +238,21 @@ const ImportSongModal = () => {
 
           {/* Instrução Inicial */}
           {!previewData && !loading && !error && (
-            <div className="py-8 flex flex-col items-center justify-center text-center text-slate-400 space-y-2">
-              <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800/60 flex items-center justify-center text-slate-400 mb-1">
+            <div className="py-6 flex flex-col items-center justify-center text-center text-slate-400 space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800/60 flex items-center justify-center text-slate-400">
                 <MusicNotes size={28} />
               </div>
-              <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
-                Cole o link da página e clique em Buscar
-              </p>
-              <p className="text-xs max-w-sm">
-                O Cifra&Play vai extrair o título, artista e a letra formatada em estrofes pronta para o palco!
+              <div className="space-y-1.5">
+                <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                  Cole o link e clique em Buscar
+                </p>
+                <p className="text-xs max-w-md leading-relaxed">
+                  Aceita <span className="text-slate-500 dark:text-slate-300 font-semibold">Letras.mus.br</span> (só a letra)
+                  e <span className="text-slate-500 dark:text-slate-300 font-semibold">Cifra Club</span> (letra + acordes + tom).
+                </p>
+              </div>
+              <p className="text-[11px] max-w-md leading-relaxed text-slate-500">
+                Quer a cifra no palco? Use o link do Cifra Club, não o do Letras.
               </p>
             </div>
           )}
@@ -235,12 +260,15 @@ const ImportSongModal = () => {
           {/* Pré-visualização & Ajustes */}
           {previewData && (
             <div className="space-y-4 pt-2 border-t border-slate-100 dark:border-slate-800 animate-in fade-in duration-300">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-xs font-bold uppercase tracking-wider text-emerald-500 flex items-center gap-1.5">
-                  <CheckCircle size={16} weight="fill" /> Letra pronta para importar
+                  <CheckCircle size={16} weight="fill" />
+                  {previewHasChords ? 'Cifra pronta para importar' : 'Letra pronta para importar'}
                 </span>
-                <span className="text-[11px] text-slate-400">
-                  Você pode revisar antes de salvar
+                <span className="text-[11px] text-slate-400 text-right">
+                  {previewHasChords
+                    ? 'Acordes detectados na letra'
+                    : 'Sem acordes neste link — use Cifra Club para cifra'}
                 </span>
               </div>
 
